@@ -7,7 +7,7 @@ itsdangerous==2.2.0
 cryptography==50.0.2
 joserfc==1.8.0
 pypdf==6.21.4
-pdfplumber==0.11.10
+pdfplumber==0.11.11
 python-docx==1.2.0
 openpyxl==3.1.5
 # A6b PPTX. Pulls Pillow + XlsxWriter transitively (python-pptx needs them to
