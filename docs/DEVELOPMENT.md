@@ -270,7 +270,15 @@ cap existed, or a file dropped into `data/uploads/` by hand.
 
 Raising the upload cap does **not** raise the parse cap. A whole request is
 additionally bounded at `upload_max_file_bytes * upload_batch_limit` (plus 1 MB of
-framing), refused from `Content-Length` before any body is read.
+framing), refused from `Content-Length` before any body is read. A form POST
+(urlencoded or multipart) without `Content-Length` is refused with 411, so the
+bound cannot be sidestepped with chunked transfer.
+
+`[runtime].form_max_bytes` (default 512 KiB) bounds an urlencoded form body the
+same way, before the CSRF token is looked for. The largest legitimate form is a
+note's content; the note editor's `maxlength` is derived from this value (minus
+4 KiB for the form's other fields, ÷ 9 — the urlencoded bytes of one CJK
+character), so raising it also raises what the editor accepts.
 
 `extract_max_file_bytes` was called `max_source_bytes` before this rename; the old
 key is still read, with a deprecation warning at startup.

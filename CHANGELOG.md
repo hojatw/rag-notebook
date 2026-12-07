@@ -33,6 +33,15 @@
   **上線時請在實際的 serving model 上各跑一次**
   `python -m tests.probe_task_prompt_formats` 與加上 `--without-rule` 的版本，確認兩邊都通過。
 
+- **表單請求的大小與格式要求變嚴**（見下方「安全性」）：
+  - urlencoded 表單超過 512 KiB 回 413（新設定鍵 `[runtime] form_max_bytes`，預設 `524288`）。
+    目前最大的正常表單是「存成筆記」，約 40 KB；筆記編輯框的字數上限由這個值推導（目前約 5.7 萬字）。
+  - 不帶 `Content-Length` 的表單 POST（urlencoded 或 multipart，例如用 chunked 傳送的腳本）回 411。
+    瀏覽器送出的表單一律帶這個標頭，不受影響。
+  - multipart 只送得進上傳來源、notebook domain 設定、Eval 執行與完整匯出這幾條路由，
+    其他路由一律 403。若有自己寫的腳本用 multipart 呼叫其他路由，改送 urlencoded 即可。
+  - 一次上傳超過批次上限 2 個以上的檔案，改由表單解析器直接回 400（超 1 個時仍顯示原本的提示）。
+
 ### 新增
 
 - **`tests.probe_task_prompt_formats`**：用設定好的 chat 模型把 15 個任務各跑一次，
@@ -53,6 +62,19 @@
 
 ### 安全性
 
+- **CSRF middleware 不再放行 multipart，請求 body 在讀之前就有上限。** 過去 CSRF middleware
+  對所有 multipart 請求放行、把 token 檢查交給路由，但只有上傳類路由真的有驗；其他會改狀態的
+  路由（含登入、新增使用者、刪除 notebook）用 multipart 送出就不需要 token。另外，未登入的人
+  可以讓伺服器讀進大型的 urlencoded body，或讓它先解析完 multipart 才被導去登入頁；chunked 傳送
+  沒有 `Content-Length`，原本的大小檢查整個跳過。現在：
+  - multipart 只放行掛了 `verify_multipart_csrf` 的路由，清單由這個依賴自動推導，其他一律 403；
+    放行前先在 middleware 跑和路由相同的 `require_login`，未登入或須先改密碼的帳號不會讓伺服器解析 body。
+  - 啟動檢查改為走進 `include_router` 掛上的模組（admin、evals、settings），不再只看主程式的路由。
+  - urlencoded 與 multipart 一律要求 `Content-Length`；urlencoded 上限 512 KiB，在找 token 之前檢查，
+    不論 token 放在 header 還是 body。
+  - 上傳路由的檔案數上限設為批次上限 + 1，其他接受 multipart 的路由不接受檔案欄位。
+  - 聊天與會議紀錄的串流表單改送 urlencoded（`app.js`），不再用 multipart。
+  細節見 `docs/SECURITY.md` → *Attack surface note: uploaded-file parsers*。
 - **問答串流的錯誤路徑不再寫進別人的對話。** `POST /notebooks/{id}/chat/ask-stream` 在擁有者檢查
   失敗時（notebook 或對話不是自己的、或根本不存在），先前的錯誤處理仍會把一則「回答生成失敗」
   存進請求指定的對話，並更新該 notebook 的排序時間；對話不存在時則是串流中斷，兩種情況分得出來。
