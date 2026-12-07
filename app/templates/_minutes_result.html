@@ -8,6 +8,11 @@
     {% if warning_detail %}
       <p class="muted small">{{ warning_detail }}</p>
     {% endif %}
+    {# The forced run is the whole minutes job (about a minute on a real model)
+       with no progress. Lock this button, 取消 and the panel's own submit until
+       it returns, or a second click on the panel button starts a second LLM run
+       whose result overwrites this one. htmx 1.9 hands a plain selector list to
+       querySelectorAll; only one tool panel is ever open. #}
     <div class="minutes-warning-actions">
       <button type="button"
               class="ghost small"
@@ -15,6 +20,7 @@
               hx-target="#tool-result"
               hx-swap="innerHTML"
               hx-indicator="#tool-loading"
+              hx-disabled-elt=".minutes-warning-actions button, form.minutes-form button[type=submit]"
               hx-vals='{"source_id": "{{ source_id }}", "force": "1"}'>
         仍然整理
       </button>

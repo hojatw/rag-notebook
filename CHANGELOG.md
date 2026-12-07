@@ -60,6 +60,18 @@
 - P3-3 量測工具：`scripts/usage_percentiles.py` 唯讀彙總 `llm_usage_events` 各 `call_type`／chat 主機的 `prompt_tokens` 與延遲 p50/p95（不輸出任何內容）；`retrieve` 每題多記一行 `retrieve_stage_timings`（rewrite／embedding／Chroma／keyword／merge／rerank 各段 ms）。
 - A12 Phase 1：攝取 PDF／DOCX／HTML 時偵測標題結構（作者大綱 → 目錄頁 → 編號樣式），結果顯示在來源的萃取診斷面板（「文件結構」一行）。只做診斷：切塊、索引與引用都不變，所以不需要重新索引；既有來源要重新索引後才會顯示這一行。
 
+### 修正
+
+- **會議記錄按一次只會跑一次。** 表單同時掛著 HTMX 後援與串流，`submit` 的 `preventDefault()`
+  擋不住 HTMX 自己的 listener，結果一按就同時打 `/minutes/stream` 與 `/minutes`，等於多跑一次 LLM，
+  慢的那個還會覆蓋另一個的結果。現在可以串流時在 `htmx:confirm` 取消 HTMX 的請求，不能串流時才走 HTMX。
+- **串流產出的會議記錄裡，「仍然整理」與「存成筆記」按了會有反應。** 串流的結果片段放進頁面後
+  沒經過 `htmx.process`，片段裡的 `hx-post` 按鈕都是死的（「存成筆記」甚至會變成整頁送出）。
+  兩件事由 `tests/test_tool_stream_browser.py` 在 Chromium 裡守著。
+- **「仍然整理」執行中不能再開第二次整理。** 強制整理走不串流的路徑（真模型約一分鐘、沒有進度），
+  期間面板的「整理成會議記錄」原本仍可按，會再開一次串流整理並覆蓋結果。現在執行中「仍然整理」、
+  「取消」與面板按鈕都會停用，完成後恢復。
+
 ### 安全性
 
 - **CSRF middleware 不再放行 multipart，請求 body 在讀之前就有上限。** 過去 CSRF middleware
