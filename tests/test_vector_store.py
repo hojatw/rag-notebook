@@ -436,3 +436,157 @@ def test_init_db_adds_the_write_counter_to_an_older_database(fresh_modules):
     db.init_db()
     assert vs.index_write_seq() == 0
     assert vs.index_generation() == 4    # the migration must not disturb O0's counter
+
+
+# --- 向量層的使用者隔離 ---------------------------------------------------------
+#
+# 整個部署共用一個 Chroma collection，使用者之間只靠 metadata 的 `user_id` 篩選
+# 隔開。兩位使用者的 chunk 在這裡刻意用**一模一樣的文字**（所以向量也相同）：
+# 隔離不能靠「別人的內容剛好排在後面」，只能靠篩選條件。
+
+_SHARED_TEXT = "潮汐發電 tidal power 的預算是 42 億"
+
+
+def _seed_two_users_with_identical_chunks(db, vs):
+    """admin 與 user 各一個已索引來源，內容相同；回傳 ((user_id, source_id), ...)。"""
+    from tests.conftest import local_embedding
+
+    owners = []
+    vectors = []
+    with db.connect() as conn:
+        for username in ("admin", "user"):
+            user_id = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()["id"]
+            source_id = conn.execute(
+                "INSERT INTO sources (user_id, filename, stored_path, status) VALUES (?, ?, '/tmp/x', 'indexed')",
+                (user_id, f"{username}.txt"),
+            ).lastrowid
+            chunk_id = conn.execute(
+                "INSERT INTO chunks (user_id, source_id, chunk_index, location, text, embedding_json)"
+                " VALUES (?, ?, 0, 'document', ?, ?)",
+                (user_id, source_id, _SHARED_TEXT, db.dumps(local_embedding(_SHARED_TEXT))),
+            ).lastrowid
+            owners.append((user_id, source_id))
+            vectors.append({
+                "id": chunk_id, "user_id": user_id, "source_id": source_id, "chunk_index": 0,
+                "filename": f"{username}.txt", "location": "document",
+                "text": _SHARED_TEXT, "embedding": local_embedding(_SHARED_TEXT),
+            })
+    vs.upsert_chunks(vectors)
+    return owners
+
+
+def _vector_owners(vs) -> set[int]:
+    return {int(m["user_id"]) for m in vs.collection().get(include=["metadatas"])["metadatas"]}
+
+
+def test_vector_query_never_returns_another_users_chunks(fresh_modules):
+    """查詢只回自己的向量；把別人的 source_id 塞進範圍也拿不到東西。"""
+    from tests.conftest import local_embedding
+
+    db, vs = fresh_modules.db, fresh_modules.vector_store
+    (user_a, source_a), (user_b, source_b) = _seed_two_users_with_identical_chunks(db, vs)
+    embedding = [local_embedding(_SHARED_TEXT)]
+
+    assert {c["source_id"] for c in vs.query(embedding, user_a)} == {source_a}
+    assert {c["source_id"] for c in vs.query(embedding, user_a, [source_a, source_b])} == {source_a}
+    assert vs.query(embedding, user_a, [source_b]) == []
+    # 對照組：那筆向量確實存在，是篩選條件擋下來的，不是索引裡本來就沒有。
+    assert {c["source_id"] for c in vs.query(embedding, user_b, [source_b])} == {source_b}
+
+
+def test_vector_delete_scoped_to_a_user_leaves_other_users_vectors(fresh_modules):
+    """帶著 user_id 刪除別人的 source_id 不會刪到任何東西。"""
+    db, vs = fresh_modules.db, fresh_modules.vector_store
+    (user_a, source_a), (user_b, source_b) = _seed_two_users_with_identical_chunks(db, vs)
+
+    vs.delete_source(source_b, user_id=user_a)
+    assert _vector_owners(vs) == {user_a, user_b}
+
+    vs.delete_source(source_a, user_id=user_a)
+    assert _vector_owners(vs) == {user_b}
+
+
+def test_source_cleanup_passes_the_owner_to_the_vector_delete(monkeypatch, tmp_path):
+    """`vector_store.delete_source` 不帶 user_id 時是不分使用者的刪除，所以唯一的
+    呼叫端 `cleanup_source_artifacts` 必須帶上擁有者。"""
+    from tests.ui_helpers import _fresh_app
+
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    import app.vector_store as vs
+
+    db.init_db()
+    (user_a, source_a), (user_b, source_b) = _seed_two_users_with_identical_chunks(db, vs)
+
+    # 路由只會拿通過擁有者檢查的來源列呼叫它；這裡直接給一筆「id 是別人的、
+    # user_id 是自己的」，確認向量層自己也擋得住。
+    main.cleanup_source_artifacts({"id": source_b, "stored_path": str(tmp_path / "none"), "user_id": user_a})
+    assert _vector_owners(vs) == {user_a, user_b}
+
+
+@pytest.mark.parametrize("path", ["chroma", "sqlite_fallback"])
+def test_retrieve_cannot_reach_another_users_source(fresh_modules, local_embed, monkeypatch, path):
+    """`retrieve()` 的向量、關鍵字、Chroma 失效時的 SQLite 回退三條路徑都不跨使用者。"""
+    import app.retrieval as retrieval
+
+    db, vs = fresh_modules.db, fresh_modules.vector_store
+    (user_a, source_a), (_user_b, source_b) = _seed_two_users_with_identical_chunks(db, vs)
+
+    async def fake_rewrite(question, history, settings, **kwargs):
+        return [question]
+
+    async def fake_rerank(question, candidates, settings, limit=6, **kwargs):
+        return candidates[:limit]
+
+    monkeypatch.setattr(retrieval, "rewrite_search_queries", fake_rewrite)
+    monkeypatch.setattr(retrieval, "rerank_chunks", fake_rerank)
+    if path == "sqlite_fallback":
+        def chroma_is_down(*args, **kwargs):
+            raise RuntimeError("chroma unavailable")
+
+        monkeypatch.setattr(retrieval, "query_vectors", chroma_is_down)
+
+    def run(source_ids):
+        return asyncio.run(retrieval.retrieve("潮汐發電的預算", None, {}, [], user_a, source_ids))
+
+    assert run([source_b]) == []
+    assert {c["source_id"] for c in run([source_a, source_b])} == {source_a}
+
+
+@pytest.mark.parametrize("candidates", ["keyword", "fallback_rows"])
+def test_sqlite_candidate_queries_are_scoped_to_the_user(fresh_modules, candidates):
+    """兩個 SQLite 候選查詢：指定別人的來源拿不到東西，不指定來源也只看得到自己的。"""
+    import app.retrieval as retrieval
+
+    db, vs = fresh_modules.db, fresh_modules.vector_store
+    (user_a, source_a), (_user_b, source_b) = _seed_two_users_with_identical_chunks(db, vs)
+
+    def fetch(source_ids):
+        if candidates == "keyword":
+            return retrieval.keyword_candidates_from_sqlite(user_a, source_ids, ["潮汐發電"])
+        return retrieval.fetch_candidate_rows(user_a, source_ids)
+
+    assert fetch([source_b]) == []
+    assert {row["source_id"] for row in fetch([])} == {source_a}
+    assert {row["source_id"] for row in fetch([source_a, source_b])} == {source_a}
+
+
+@pytest.mark.parametrize("producer", ["ingest", "full_sync"])
+def test_vectors_written_by_the_app_carry_their_owner(fresh_modules, local_embed, tmp_path, producer):
+    """寫入端與查詢端的契約：ingest 與重建索引寫進 metadata 的 `user_id`，
+    正是查詢篩選用的那一個。用真的寫入流程驗證，不手寫 metadata。"""
+    from tests.conftest import local_embedding
+
+    db, ingest, vs = fresh_modules.db, fresh_modules.ingest, fresh_modules.vector_store
+    text = "Alpha project revenue is 42 dollars."
+    source_id = seed_one_indexed_source(db, ingest, tmp_path, text=text)
+    with db.connect() as conn:
+        owner = conn.execute("SELECT user_id FROM sources WHERE id = ?", (source_id,)).fetchone()["user_id"]
+        other = conn.execute("SELECT id FROM users WHERE id != ?", (owner,)).fetchone()["id"]
+    if producer == "full_sync":
+        vs.clear_all_vectors()
+        vs.sync_from_sqlite(mode="full")
+
+    embedding = [local_embedding(text)]
+    assert {c["source_id"] for c in vs.query(embedding, owner)} == {source_id}
+    assert vs.query(embedding, other) == []
+    assert vs.query(embedding, other, [source_id]) == []
