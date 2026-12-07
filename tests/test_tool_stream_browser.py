@@ -204,3 +204,42 @@ def test_streamed_result_save_button_posts_the_note(browser, fragments):
         assert page.url == PAGE_URL  # no native full-page submit
     finally:
         page.close()
+
+
+def test_force_button_cannot_start_a_second_run_while_one_is_running(browser, fragments):
+    """「仍然整理」 runs the whole minutes job (about a minute on a real model) with
+    no progress, so a user who clicks again must not start a second LLM run."""
+    page, posts = _open_panel(browser, fragments, fragments["warn_stream"])
+    held = []
+    nb = fragments["notebook_id"]
+
+    def hold(route):
+        posts.append((route.request.method, f"/notebooks/{nb}/minutes", route.request.post_data or ""))
+        held.append(route)
+
+    try:
+        page.click("form.minutes-form button[type=submit]")
+        page.wait_for_selector("#tool-result .minutes-warning")
+        posts.clear()
+        page.route(f"{APP_ORIGIN}/notebooks/{nb}/minutes", hold)
+        force = "#tool-result .minutes-warning-actions button:has-text('仍然整理')"
+        page.click(force)
+        page.wait_for_function("document.querySelector('#tool-loading').classList.contains('htmx-request')")
+        # Visibly locked too, not just silently dropped.
+        assert page.is_disabled(force)
+        assert page.is_disabled("#tool-result .minutes-warning-actions button:has-text('取消')")
+        assert page.is_disabled("form.minutes-form button[type=submit]")
+        # Real clicks, spaced out like an impatient user, while the first run is in flight.
+        for _ in range(2):
+            page.click(force, force=True)
+            page.wait_for_timeout(150)
+        page.click("form.minutes-form button[type=submit]", force=True)
+        page.wait_for_timeout(300)
+        runs = [p for _, p, _ in posts if p.startswith(f"/notebooks/{nb}/minutes")]
+        assert runs == [f"/notebooks/{nb}/minutes"]
+        for route in held:
+            route.fulfill(body=fragments["forced_plain"], content_type="text/html; charset=utf-8")
+        page.wait_for_selector("#tool-result form.save-note-form")
+        assert page.is_enabled("form.minutes-form button[type=submit]")
+    finally:
+        page.close()
