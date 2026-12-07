@@ -129,13 +129,26 @@ function bindWorkspacePaneSwitcher(root) {
 // ---- Streaming Studio tools (T1a step 2) ---------------------------------
 // A windowed minutes run is several sequential chat calls, so the tool modal
 // shows per-portion progress instead of a spinner that says nothing for minutes
-// at a time. HTMX stays on the form as the no-JS fallback: the plain POST route
-// returns the same fragment, just without progress.
+// at a time. HTMX stays on the form as the fallback for browsers that cannot
+// stream: the plain POST route returns the same fragment, just without progress.
+//
+// Exactly one of the two may send. `preventDefault()` on the submit event does
+// not stop HTMX -- it has its own submit listener on the form and issues its
+// request regardless -- so when streaming is available HTMX's request is
+// cancelled at `htmx:confirm`. Without that, one click ran the tool twice (two
+// LLM runs, the slower one's fragment overwriting the other's).
+function canStreamTools() {
+  return Boolean(window.fetch && window.ReadableStream);
+}
 
 function bindStreamingToolForms(root) {
   bindOnce(root, "form.tool-panel-form[data-stream-url]", "toolstream", (form) => {
+    form.addEventListener("htmx:confirm", (event) => {
+      // Only the form's own request; buttons inside it keep their HTMX.
+      if (event.target === form && canStreamTools()) event.preventDefault();
+    });
     form.addEventListener("submit", async (event) => {
-      if (!window.fetch || !window.ReadableStream) return;  // HTMX handles it
+      if (!canStreamTools()) return;  // HTMX handles it
       event.preventDefault();
 
       const result = document.getElementById("tool-result");
@@ -176,7 +189,9 @@ function bindStreamingToolForms(root) {
             setProgress(formatToolProgress(data));
           } else if (eventName === "done") {
             result.innerHTML = data.html || "";
-            renderMarkdown(result);
+            // The fragment carries its own hx-* controls (「仍然整理」, 存成筆記);
+            // HTMX only wires up what it swapped in itself, so process it here.
+            if (window.htmx) window.htmx.process(result);
             bindAll(result);
           } else if (eventName === "error") {
             result.innerHTML = "";
