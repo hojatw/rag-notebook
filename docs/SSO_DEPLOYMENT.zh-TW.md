@@ -38,6 +38,7 @@
 - **`NOTEBOOKLM_SECRET`**：穩定、強隨機。輪替它會使已加密的 LLM API key 失效（需到 `/settings` 重新輸入），也會使任何 DB 內加密欄位失效；session cookie 也由它簽章，因此**所有使用者會被登出一次**，登入失敗計數也會重置。
 - **網路隔離（安全契約核心）**：app container 綁在內網，**只有反向代理可達**。嚴禁客戶端直連 app。
 - **設定途徑**：`config.toml` 的 `[auth]` 段，或 `NOTEBOOKLM_AUTH_*` 環境變數（同名大寫，例：`NOTEBOOKLM_AUTH_OIDC_ENABLED=true`）。完整參數見 [`config.example.toml`](../config.example.toml) 的 `[auth]` 段。
+- **反代若自行加 `Content-Security-Policy`**：app 的每個回應已帶自己的 CSP，兩者瀏覽器會同時套用（取交集），上線後請確認 SSO 登入與各頁面正常。app 刻意不設 `form-action`（會擋掉 SSO 登入的跳轉），反代也不要加。詳見 [`SECURITY.md`](SECURITY.md) → *Rendering LLM output*。
 - **保留 break-glass**：先維持 `local_login_enabled = true`，待 SSO 端到端驗證無誤，再視政策決定是否關閉。**關閉本地登入前，務必確認至少一個由 SSO 映射成功的 admin 帳號可登入**，否則會把自己鎖在外面。
 
 ---
