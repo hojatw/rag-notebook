@@ -190,6 +190,44 @@ Eval run（`run_eval_job` 在伺服器端查出該 notebook 的已索引來源�
 刻意是更好的命中，走真的 `ask` / `ask-stream` 路由與真的 `retrieve()`，斷言引用來源
 **等於**本 notebook 的來源集合。新增會呼叫 `retrieve()` 的路由時，比照補一個。
 
+### 問答串流的錯誤路徑不得寫進別人的對話（2026-12-07）
+
+**不變式：擁有者檢查失敗的請求不寫入任何資料，而且「id 不存在」與「id 是別人的」
+回應完全相同。** 串流路由已經回了 200、開始送事件，不能再用 404 表達，所以這條
+要由錯誤處理自己守。
+
+發生了什麼：`ask_stream` 的 `events()` 一開始把請求帶來的 `conversation_id` 當成
+對話，再交給 `_prepare_question` 做擁有者檢查。檢查丟出 `HTTPException(404)` 時，
+`except Exception` 區塊看到對話 id 不是 `None`，就呼叫 `_save_assistant_message`
+存一則「回答生成失敗」——沒有再確認那個對話屬於誰。結果是已登入的使用者能在別人的
+對話裡多出一列（內容是固定的錯誤文字，受害者的頁面與匯出看不到，因為查詢都帶
+`user_id`），並更新別人 notebook 的 `updated_at`（`touch_notebook` 不比對擁有者）。
+對話 id 不存在時則是外鍵錯誤、串流中斷，和「存在但不是你的」分得出來。讀不到
+任何別人的內容。非串流的 `ask` 一直有 `except HTTPException: raise`，不受影響。
+
+怎麼修：`events()` 用 `conversation_verified` 記錄 `_prepare_question` 是否已經
+回傳。尚未回傳時（擁有者檢查失敗，或請求帶來的對話 id 還沒驗證過），錯誤處理只送
+一個 `error` 事件就結束串流，不存訊息、不碰 notebook 的時間戳；錯誤文字是
+`HTTPException` 的 `detail`，「不存在」與「不是你的」走同一個例外，所以回應一樣。
+擁有者檢查通過之後的失敗（包括生成階段丟出的 `HTTPException`）照舊存成一則
+`outcome = "error"` 的 assistant 訊息到**自己的**對話，並以 `error`＋`done` 結束。
+這一點刻意不寫成「遇到 `HTTPException` 一律不存」：那樣會讓生成錯誤從對話紀錄裡消失。
+
+`touch_notebook` 與 `_save_assistant_message` 本身仍不比對擁有者，靠呼叫端先做檢查。
+2026-12-07 盤點過：其餘 12 個 `touch_notebook` 呼叫端都在同一個函式裡先呼叫
+`get_notebook(conn, notebook_id, user_id)`；`_save_assistant_message` 只有 `ask` 與
+`ask_stream` 呼叫。新增呼叫端時要維持「先檢查、後寫入」。
+
+守住它的測試：
+
+- `tests/test_authz_matrix.py` 的 `ask-stream#conversation` 兩個案例
+  （`test_non_owner_cannot_tell_a_foreign_notebook_from_a_missing_one`、
+  `test_foreign_child_id_inside_own_notebook_is_treated_as_missing`）：拿別人的 notebook
+  或別人的對話 id 打這條路由，回應必須與 id 不存在時逐字相同，受害者的資料列不變。
+  這個檔是全部路由的授權矩陣，新增路由必須先在其中分類，否則直接失敗。
+- `tests/test_ui_chat.py::test_stream_generation_failure_in_own_conversation_is_still_saved`：
+  自己的對話裡生成失敗（`RuntimeError` 與 `HTTPException` 兩種）仍要存下錯誤訊息。
+
 ## Hardening status
 
 A full review on **2026-08-22** surfaced eight hardening items (`SEC-1`–`SEC-8`). All of them have landed and their durable record is the sections below; the temporary review backlog that staged them is no longer the source of truth.
