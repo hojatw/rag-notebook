@@ -4243,10 +4243,14 @@ async def ask_stream(
         citations: list[dict] = []
         answer = ""
         usage_watermark = 0
+        # 只有 _prepare_question 回傳之後，`conversation` 才是確認過屬於這位使用者的
+        # 對話；在那之前它只是請求帶來的 id，錯誤處理不能拿它寫入任何東西。
+        conversation_verified = False
         try:
             conversation, history, settings, scope_error = await asyncio.to_thread(
                 _prepare_question, notebook_id, user, question, conversation, source_ids, source_scope
             )
+            conversation_verified = True
             usage_watermark = await asyncio.to_thread(_llm_usage_event_watermark)
             usage_context = {"user_id": user["id"], "notebook_id": notebook_id, "conversation_id": conversation}
             await asyncio.to_thread(
@@ -4348,6 +4352,13 @@ async def ask_stream(
             )
         except Exception as exc:
             logger.exception("chat_stream_failed user_id=%s notebook_id=%s conversation_id=%s", user["id"], notebook_id, conversation)
+            if not conversation_verified and (isinstance(exc, HTTPException) or conversation is not None):
+                # 擁有者檢查失敗（notebook 或對話不是這位使用者的、或根本不存在），
+                # 或請求帶來的對話 id 還沒驗證過：不存訊息、不碰 notebook 時間戳，
+                # 只回錯誤並結束。「不存在」與「不是你的」走同一條路，回應一模一樣。
+                detail = exc.detail if isinstance(exc, HTTPException) and isinstance(exc.detail, str) else None
+                yield sse_event("error", {"text": detail or friendly_error_message(exc, i18n.t("error.action_answer"))})
+                return
             if conversation is None:
                 # The initial _prepare_question failed, so there's no row to
                 # attach the error to — try once more.
