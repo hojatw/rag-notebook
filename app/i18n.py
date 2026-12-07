@@ -613,6 +613,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "error.domain_hint_not_found": "找不到領域提示。",
         "error.request_length_required": "這個表單要求有效的 Content-Length。",
         "error.domain_request_too_large": "Notebook domain／Eval 表單超過 64 KiB 上限。",
+        "error.form_too_large": "表單內容超過上限，請縮短內容後再送出。",
         "error.eval_policy_requires_judge": "Answer policy run 必須同時啟用答案品質評測。",
         # Full-page error templates (error.html) — title + generic body per status
         "error.page_404_title": "找不到頁面",

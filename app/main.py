@@ -23,7 +23,10 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Respon
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Mount, Route, compile_path
 from itsdangerous import BadSignature, URLSafeSerializer
 from jinja2 import pass_context
 from markupsafe import Markup, escape
@@ -116,6 +119,19 @@ CSRF_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 MAX_REQUEST_BYTES = (
     config.runtime.upload_max_file_bytes * config.runtime.upload_batch_limit + 1_000_000
 )
+# Bound on an urlencoded form body (config.runtime.form_max_bytes). Enforced from
+# Content-Length before the CSRF token is looked for, whichever place the token
+# comes from: the CSRF cookie is not tied to a session — anyone can get one by
+# opening /login — so a valid header token says nothing about who is sending
+# the body, and FastAPI's form parsing would otherwise read all of it.
+FORM_MAX_BYTES = config.runtime.form_max_bytes
+# The two body types this app parses as forms. An unsafe request of either kind
+# must declare its length; nothing reads the body of any other content type.
+FORM_CONTENT_TYPES = frozenset({"application/x-www-form-urlencoded", "multipart/form-data"})
+# Form-parsing limits for the routes that accept multipart (B: the starlette
+# defaults allow 1000 files and 1000 fields, each field buffered in memory up to
+# 1 MB). The text-only ones never take a file; browsers send them urlencoded.
+TEXT_FORM_LIMITS = {"max_files": 0}
 # E2's text-only mutation surfaces need a much smaller independent bound than
 # uploads. Requiring Content-Length closes the chunked-transfer path that could
 # otherwise make Form parsing consume an unbounded body before field validation.
@@ -163,39 +179,94 @@ configure_logging()
 logger = logging.getLogger(__name__)
 
 
+def _iter_api_routes(application) -> list[tuple[str, APIRoute]]:
+    """Every ``APIRoute`` of the app as ``(full path, route)``, routers included.
+
+    FastAPI keeps an ``include_router`` mount as a lazy wrapper node in
+    ``app.routes`` rather than flattening it, so a plain loop over
+    ``app.routes`` silently skips the admin, evals and settings modules. This
+    walks into those wrappers. A node it does not recognise is an error rather
+    than a skip: both callers are security checks, and a FastAPI upgrade that
+    changes the node shape must fail loudly instead of shrinking what they see.
+    """
+    found: list[tuple[str, APIRoute]] = []
+
+    def walk(routes, prefix: str) -> None:
+        for route in routes:
+            if isinstance(route, APIRoute):
+                found.append((prefix + route.path, route))
+            elif hasattr(route, "original_router"):
+                nested = getattr(getattr(route, "include_context", None), "prefix", "") or ""
+                walk(route.original_router.routes, prefix + nested)
+            elif isinstance(route, (Mount, Route)):
+                # Static files, and plain Starlette routes with no dependencies.
+                continue
+            else:
+                raise RuntimeError(f"unrecognised route node while checking CSRF coverage: {route!r}")
+
+    walk(application.routes, "")
+    return found
+
+
+def _is_multipart_csrf_check(call) -> bool:
+    """Whether a dependency callable is ``verify_multipart_csrf``.
+
+    Compared by module and qualified name, not identity: a module that imported
+    the function keeps its own reference, so after ``app.main`` is reloaded (the
+    test suite rebuilds the app that way) ``is`` would miss the evals routes.
+    """
+    return (
+        getattr(call, "__module__", None) == __name__
+        and getattr(call, "__qualname__", None) == "verify_multipart_csrf"
+    )
+
+
+def _route_checks_multipart_csrf(route: APIRoute) -> bool:
+    return any(_is_multipart_csrf_check(dep.call) for dep in route.dependant.dependencies)
+
+
+def multipart_csrf_routes(application) -> tuple[tuple[re.Pattern, frozenset[str]], ...]:
+    """The routes that may receive a multipart body: those validating CSRF themselves.
+
+    Derived from the ``verify_multipart_csrf`` dependency instead of a hand-kept
+    list, so adding an upload route needs nothing but the dependency the startup
+    check below already insists on. The CSRF middleware refuses multipart for
+    every other route before any body is read.
+    """
+    allowed = []
+    for full_path, route in _iter_api_routes(application):
+        if _route_checks_multipart_csrf(route):
+            path_regex, _format, _convertors = compile_path(full_path)
+            allowed.append((path_regex, frozenset(route.methods or ())))
+    return tuple(allowed)
+
+
 def assert_multipart_routes_check_csrf(application) -> None:
-    """Fail startup if a multipart route does not validate CSRF itself.
+    """Fail startup if an upload route does not validate CSRF itself.
 
-    The CSRF middleware skips multipart bodies (SEC-2), which shifts the check
-    onto the route. That is a rule a future file-upload route could easily miss,
-    and missing it would be **silent** — the route would work fine and simply be
-    unprotected. Checking it at boot turns that into a loud, immediate failure.
+    The CSRF middleware never reads multipart bodies; it lets multipart through
+    only to routes that depend on ``verify_multipart_csrf`` (see
+    ``multipart_csrf_routes``) and refuses it everywhere else. An upload route
+    that forgot the dependency would therefore not be *unprotected* — it would
+    just reject every upload — but that is still a mistake worth catching at
+    boot rather than in front of a user.
 
-    A route counts as multipart when it declares an ``UploadFile`` parameter;
-    it counts as protected when it depends on ``verify_multipart_csrf``.
+    A route counts as an upload route when it declares an ``UploadFile``
+    parameter; it counts as protected when it depends on ``verify_multipart_csrf``.
+    Routes mounted through ``include_router`` are checked too.
     """
     offenders: list[str] = []
-    for route in application.routes:
-        endpoint = getattr(route, "endpoint", None)
-        dependant = getattr(route, "dependant", None)
-        if endpoint is None or dependant is None:
-            continue
+    for full_path, route in _iter_api_routes(application):
         try:
-            hints = inspect.signature(endpoint).parameters
+            hints = inspect.signature(route.endpoint).parameters
         except (TypeError, ValueError):
             continue
         takes_upload = any(
             UploadFile in (getattr(p.annotation, "__args__", ()) or (p.annotation,))
             for p in hints.values()
         )
-        if not takes_upload:
-            continue
-        protected = any(
-            dep.call is verify_multipart_csrf
-            for dep in getattr(dependant, "dependencies", [])
-        )
-        if not protected:
-            offenders.append(f"{getattr(route, 'path', '?')} ({endpoint.__name__})")
+        if takes_upload and not _route_checks_multipart_csrf(route):
+            offenders.append(f"{full_path} ({route.endpoint.__name__})")
     if offenders:
         raise RuntimeError(
             "multipart route(s) missing the verify_multipart_csrf dependency, so they "
@@ -321,6 +392,15 @@ templates.env.globals["feedback_reason_label_keys"] = feedback_lib.REASON_LABEL_
 # _settings_diag_embedding.html need it and neither should have to thread it.
 templates.env.globals["embedding_token_budget"] = config.diagnostics.embedding_token_budget
 templates.env.globals["feedback_other_max_chars"] = config.feedback.other_reason_max_chars
+# The note editor's maxlength, derived from the urlencoded body cap so the
+# browser stops the user before the server would answer 413 (which HTMX would
+# not display). A CJK character urlencodes to 9 bytes (3 UTF-8 bytes, each
+# "%XX") — the worst case per character `maxlength` counts — and the same form
+# also carries the title (≤ 80 characters), the CSRF token and the field names,
+# which NOTE_FORM_OTHER_FIELDS_BYTES reserves room for.
+NOTE_FORM_OTHER_FIELDS_BYTES = 4096
+NOTE_CONTENT_MAX_CHARS = (FORM_MAX_BYTES - NOTE_FORM_OTHER_FIELDS_BYTES) // 9
+templates.env.globals["note_content_max_chars"] = NOTE_CONTENT_MAX_CHARS
 
 
 def csrf_token_for_request(request: Request) -> str:
@@ -405,9 +485,12 @@ def verify_multipart_csrf(request: Request, csrf_token: str = Form(default="")) 
 
     The middleware below deliberately does **not** read multipart bodies, so a
     file-upload route must validate the token itself. Declaring this dependency
-    is what makes that happen; `assert_multipart_routes_check_csrf` fails at
-    startup if a multipart route forgets it, so the requirement cannot be missed
-    silently.
+    is what makes that happen, and it is also what admits multipart at all:
+    the middleware derives the list of routes that may receive a multipart body
+    from this dependency (``multipart_csrf_routes``) and refuses multipart on
+    every other route with 403 before any body is read. Before letting one
+    through it also requires a ``Content-Length`` and a signed-in session, so an
+    anonymous caller cannot make the server parse a multipart body.
 
     Accepts the token from either the ``X-CSRF-Token`` header (HTMX and other
     scripted callers) or the hidden form field (a plain browser form submit,
@@ -421,23 +504,42 @@ def verify_multipart_csrf(request: Request, csrf_token: str = Form(default="")) 
         raise HTTPException(status_code=403, detail=i18n.t("error.csrf_invalid"))
 
 
+def _accepts_multipart(request: Request) -> bool:
+    """Whether this request's route validates CSRF from its own multipart form."""
+    allowed = getattr(request.app.state, "multipart_csrf_routes", None)
+    if allowed is None:
+        allowed = multipart_csrf_routes(request.app)
+        request.app.state.multipart_csrf_routes = allowed
+    path = request.scope.get("path", "")
+    method = request.method.upper()
+    return any(regex.match(path) and method in methods for regex, methods in allowed)
+
+
 @app.middleware("http")
 async def csrf_protection(request: Request, call_next):
     """Reject unsafe requests unless they carry the page's signed CSRF token.
 
-    **Multipart bodies are never read here.** This used to call
-    ``await request.body()`` to regex the token out of the raw multipart body,
-    which materialised the entire upload in memory before the route ran — and
-    the upload form is a plain HTML form, so it never carries the header that
-    would have short-circuited that path. A handful of large files was enough to
-    exhaust memory (SEC-2). Multipart requests are instead let through to the
-    route, which validates the token from its own parsed form via
-    ``verify_multipart_csrf``; ``request.form()`` spools to disk rather than RAM.
+    Body size first, then the token, and nothing is read before the size check:
 
-    Oversized requests are rejected from ``Content-Length`` *before* any body is
-    touched, so the cap costs nothing to enforce.
+    - A form body (urlencoded or multipart) must declare ``Content-Length``,
+      or the request is refused with 411. That is what makes the caps below
+      real: a chunked body has no length to check, and form parsing would
+      read all of it.
+    - Caps are checked from ``Content-Length`` before any body is touched:
+      E2's text-only forms (64 KiB), urlencoded forms (``FORM_MAX_BYTES``),
+      and the overall request bound (``MAX_REQUEST_BYTES``, sized for a full
+      upload batch).
+    - **Multipart bodies are never read here.** Reading one to find the token
+      would materialise the whole upload in memory (SEC-2). Multipart is let
+      through only to routes that validate the token from their own parsed
+      form (``verify_multipart_csrf``), and only for a signed-in session — the
+      route's form is parsed before its ``require_login`` dependency runs, so
+      the session has to be checked here. Every other route refuses
+      multipart with 403.
+    - Urlencoded bodies are read for the token only once the size check passed.
     """
     if request.method.upper() in CSRF_UNSAFE_METHODS:
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         content_length = _request_content_length(request)
         if _is_e2_bounded_form_path(request.url.path):
             if content_length is None:
@@ -456,6 +558,22 @@ async def csrf_protection(request: Request, call_next):
                     E2_FORM_MAX_BYTES,
                 )
                 return HTMLResponse(i18n.t("error.domain_request_too_large"), status_code=413)
+        if content_type in FORM_CONTENT_TYPES and (content_length is None or content_length < 0):
+            logger.warning(
+                "request_length_required method=%s path=%s content_type=%s",
+                request.method, request.url.path, content_type,
+            )
+            return HTMLResponse(i18n.t("error.request_length_required"), status_code=411)
+        if (
+            content_type == "application/x-www-form-urlencoded"
+            and content_length is not None
+            and content_length > FORM_MAX_BYTES
+        ):
+            logger.warning(
+                "request_too_large method=%s path=%s content_length=%s limit=%s",
+                request.method, request.url.path, content_length, FORM_MAX_BYTES,
+            )
+            return HTMLResponse(i18n.t("error.form_too_large"), status_code=413)
         if content_length is not None and content_length > MAX_REQUEST_BYTES:
             logger.warning(
                 "request_too_large method=%s path=%s content_length=%s limit=%s",
@@ -463,10 +581,23 @@ async def csrf_protection(request: Request, call_next):
             )
             return HTMLResponse(i18n.t("upload.request_too_large"), status_code=413)
 
-        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if content_type == "multipart/form-data":
-            # Deferred to the route (see verify_multipart_csrf). Keep the request
-            # rendering with a valid token so the follow-up page has one.
+            if not _accepts_multipart(request):
+                logger.warning(
+                    "csrf_rejected method=%s path=%s kind=multipart_not_accepted",
+                    request.method, request.url.path,
+                )
+                return HTMLResponse("CSRF token invalid", status_code=403)
+            try:
+                # The same gate the route applies (session + forced password
+                # change), run before FastAPI parses the form. In the threadpool
+                # because it queries SQLite.
+                await run_in_threadpool(require_login, request)
+            except HTTPException as exc:
+                return Response(status_code=exc.status_code, headers=exc.headers)
+            # The token itself is checked by the route (verify_multipart_csrf).
+            # Keep the request rendering with a valid token so the follow-up
+            # page has one.
             csrf_token_for_request(request)
         else:
             submitted_token = await _submitted_csrf_token(request)
@@ -2274,7 +2405,7 @@ def notebook_domain_settings(
     )
 
 
-@app.post("/notebooks/{notebook_id}/domain-settings")
+@app.post("/notebooks/{notebook_id}/domain-settings", form_limits=TEXT_FORM_LIMITS)
 def save_notebook_domain_settings(
     request: Request,
     notebook_id: int,
@@ -2377,7 +2508,7 @@ def _render_domain_hint_validation_error(
     )
 
 
-@app.post("/notebooks/{notebook_id}/domain-settings/hints")
+@app.post("/notebooks/{notebook_id}/domain-settings/hints", form_limits=TEXT_FORM_LIMITS)
 def create_notebook_domain_hint(
     request: Request,
     notebook_id: int,
@@ -2432,7 +2563,7 @@ def create_notebook_domain_hint(
     return RedirectResponse(f"/notebooks/{notebook_id}/domain-settings?saved=1", status_code=303)
 
 
-@app.post("/notebooks/{notebook_id}/domain-settings/hints/{hint_id}/edit")
+@app.post("/notebooks/{notebook_id}/domain-settings/hints/{hint_id}/edit", form_limits=TEXT_FORM_LIMITS)
 def update_notebook_domain_hint(
     request: Request,
     notebook_id: int,
@@ -2490,7 +2621,7 @@ def update_notebook_domain_hint(
     return RedirectResponse(f"/notebooks/{notebook_id}/domain-settings?saved=1", status_code=303)
 
 
-@app.post("/notebooks/{notebook_id}/domain-settings/hints/{hint_id}/delete")
+@app.post("/notebooks/{notebook_id}/domain-settings/hints/{hint_id}/delete", form_limits=TEXT_FORM_LIMITS)
 def delete_notebook_domain_hint(
     request: Request,
     notebook_id: int,
@@ -2585,6 +2716,10 @@ def delete_notebook(request: Request, notebook_id: int, user: Annotated[dict, De
 
 
 UPLOAD_BATCH_LIMIT = config.runtime.upload_batch_limit
+# One file over the batch limit still reaches the route, so the user gets its
+# "at most N files" message; beyond that the form parser refuses the request.
+# The upload form's only other field is the CSRF token.
+UPLOAD_FORM_LIMITS = {"max_files": UPLOAD_BATCH_LIMIT + 1, "max_fields": 8}
 UPLOAD_MAX_FILE_BYTES = config.runtime.upload_max_file_bytes
 
 
@@ -2619,7 +2754,7 @@ def _store_upload(upload: UploadFile, destination: Path, limit: int) -> int:
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
-@app.post("/notebooks/{notebook_id}/sources/upload")
+@app.post("/notebooks/{notebook_id}/sources/upload", form_limits=UPLOAD_FORM_LIMITS)
 def upload_source(
     request: Request,
     notebook_id: int,

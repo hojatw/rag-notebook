@@ -170,7 +170,7 @@ def test_domain_settings_owner_scope_and_csrf(monkeypatch, tmp_path):
             response = csrf_client.post(
                 path,
                 data=data,
-                files={"probe": ("probe.txt", b"x", "text/plain")},
+                files={"probe": (None, b"x")},  # multipart, but a plain field: these routes take no files
                 follow_redirects=False,
             )
             assert response.status_code == 403

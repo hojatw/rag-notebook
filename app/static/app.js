@@ -167,7 +167,9 @@ function bindStreamingToolForms(root) {
         if (token) headers["X-CSRF-Token"] = token;
         const response = await fetch(form.dataset.streamUrl, {
           method: "POST",
-          body: new FormData(form),
+          // urlencoded, not multipart: the server only accepts multipart on
+          // routes that take files (docs/SECURITY.md).
+          body: new URLSearchParams(new FormData(form)),
           headers,
         });
         if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
@@ -252,7 +254,9 @@ function bindStreamingAskForms(root) {
         if (token) headers["X-CSRF-Token"] = token;
         const response = await fetch(form.dataset.streamUrl, {
           method: "POST",
-          body: new FormData(form),
+          // urlencoded, not multipart: the server only accepts multipart on
+          // routes that take files (docs/SECURITY.md).
+          body: new URLSearchParams(new FormData(form)),
           headers,
         });
         if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
