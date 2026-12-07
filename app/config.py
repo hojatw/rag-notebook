@@ -270,6 +270,16 @@ class RuntimeConfig:
     # blocks nothing legitimate while bounding what one request can write.
     upload_max_file_bytes: int = 50_000_000
     extract_max_file_bytes: int = 20_000_000
+    # Cap on an application/x-www-form-urlencoded request body, checked from
+    # Content-Length before the CSRF middleware or the route reads anything (a
+    # form POST without Content-Length is refused with 411). Every urlencoded
+    # form is text: the largest legitimate one is a note's content, and the
+    # note editor's `maxlength` is derived from this value (minus room for the
+    # form's other fields, ÷ 9 — the worst-case urlencoded bytes per CJK
+    # character), so the browser stops the user before the server would.
+    # 512 KiB ≈ 58k CJK or ~500k ASCII characters; the
+    # largest machine-filled form (save-to-note of a tool result) is ~40 KB.
+    form_max_bytes: int = 512 * 1024
     suggestions_ttl_hours: int = 24
     briefing_ttl_hours: int = 24
     # How many characters the answer stream buffers before it may emit anything.

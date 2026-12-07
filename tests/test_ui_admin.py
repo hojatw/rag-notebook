@@ -779,14 +779,14 @@ def test_eval_run_exports_sanitized_and_full_report_with_audit(monkeypatch, tmp_
         forged_run = client.post(
             f"/admin/evals/sets/{eval_set_id}/run",
             data={"judge_enabled": "on"},
-            files={"probe": ("probe.txt", b"x", "text/plain")},
+            files={"probe": (None, b"x")},  # multipart, but a plain field: these routes take no files
             headers={"X-CSRF-Token": ""},
             follow_redirects=False,
         )
         forged_export = client.post(
             f"/admin/evals/runs/{run_id}/export/full",
             data={"confirm": "1"},
-            files={"probe": ("probe.txt", b"x", "text/plain")},
+            files={"probe": (None, b"x")},  # multipart, but a plain field: these routes take no files
             headers={"X-CSRF-Token": ""},
         )
         assert forged_run.status_code == 403

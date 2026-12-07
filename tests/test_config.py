@@ -53,6 +53,7 @@ def test_defaults_match_the_previously_hardcoded_values(tmp_path, monkeypatch):
 
     assert c.runtime.briefing_lock_timeout_s == 90.0
     assert c.runtime.upload_batch_limit == 5
+    assert c.runtime.form_max_bytes == 512 * 1024
     assert c.runtime.suggestions_ttl_hours == 24
     assert c.runtime.briefing_ttl_hours == 24
 

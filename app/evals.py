@@ -55,7 +55,14 @@ LLM_SNAPSHOT_LABELS = {
     "reasoning_effort_mode": "Reasoning effort policy",
     "embedding_window_tokens": "Embedding 輸入視窗",
 }
-from .main import _json_download, record_audit_event, render, require_admin, verify_multipart_csrf
+from .main import (
+    TEXT_FORM_LIMITS,
+    _json_download,
+    record_audit_event,
+    render,
+    require_admin,
+    verify_multipart_csrf,
+)
 from .retrieval import (
     ACTIVE_RETRIEVAL_PARAMS,
     FINAL_CHUNK_COUNT,
@@ -1614,7 +1621,7 @@ def admin_delete_eval_item(
     return eval_set_items_response(request, user, eval_set_id)
 
 
-@router.post("/admin/evals/sets/{eval_set_id}/run")
+@router.post("/admin/evals/sets/{eval_set_id}/run", form_limits=TEXT_FORM_LIMITS)
 def admin_start_eval_run(
     eval_set_id: int,
     background_tasks: BackgroundTasks,
@@ -1773,7 +1780,7 @@ def admin_export_eval_run_sanitized(
     return _json_download(payload, f"eval-run-{run_id}-sanitized.json")
 
 
-@router.post("/admin/evals/runs/{run_id}/export/full")
+@router.post("/admin/evals/runs/{run_id}/export/full", form_limits=TEXT_FORM_LIMITS)
 def admin_export_eval_run_full(
     request: Request,
     run_id: int,
