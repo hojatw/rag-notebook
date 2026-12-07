@@ -436,3 +436,42 @@ def test_full_export_carries_judge_detail_sanitized_only_aggregates(monkeypatch,
     assert answered["answer_outcome"] == "answered"
     assert answered["answer_text"] == "alpha is the answer [1]."
     assert answered["judge"]["judge_ok"] is True
+
+
+# --- Eval run 的檢索範圍 ---------------------------------------------------------
+
+
+def test_eval_run_retrieves_only_inside_the_eval_sets_notebook(monkeypatch, tmp_path):
+    """Eval run 的檢索範圍由伺服器從 eval set 的 notebook 推導：同一位使用者的
+    另一本 notebook、以及其他使用者的來源，都不會進到 `retrieve()` 的範圍裡。"""
+    evals, db = _fresh_modules(monkeypatch, tmp_path)
+    run_id, source_id, _answerable_id, _unanswerable_id = _seed_run(db, judge_flag=0)
+    with db.connect() as conn:
+        owner_id = conn.execute("SELECT id FROM users WHERE username = 'admin'").fetchone()["id"]
+        other_id = conn.execute("SELECT id FROM users WHERE username = 'user'").fetchone()["id"]
+        for user_id, title in ((owner_id, "同一人的另一本"), (other_id, "別人的")):
+            notebook_id = conn.execute(
+                "INSERT INTO notebooks (user_id, title) VALUES (?, ?)", (user_id, title)
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO sources (user_id, notebook_id, filename, stored_path, status) "
+                "VALUES (?, ?, 'other.txt', '/tmp/other.txt', 'indexed')",
+                (user_id, notebook_id),
+            )
+
+    scopes = []
+
+    async def recording_retrieve(question, rows, settings, history, user_id, source_ids, **kwargs):
+        scopes.append((user_id, sorted(source_ids)))
+        return []
+
+    async def fake_generate(question, chunks, settings, **kwargs):
+        return SimpleNamespace(text="", abstained=True)
+
+    monkeypatch.setattr(evals, "retrieve", recording_retrieve)
+    monkeypatch.setattr(evals.llm, "generate_answer_result", fake_generate)
+
+    asyncio.run(evals.run_eval_job(run_id))
+
+    assert scopes, "run 沒有呼叫 retrieve()，範圍斷言是空的"
+    assert scopes == [(owner_id, [source_id])] * len(scopes)

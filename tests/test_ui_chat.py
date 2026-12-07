@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from fastapi import HTTPException
 from starlette.requests import Request
 
 from tests.ui_helpers import TestClient, _fresh_app, _login, _seed_indexed_source, _seed_notebook
@@ -675,6 +676,65 @@ def _post_stream(main, db):
         )
     assert resp.status_code == 200
     return resp.text
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("provider exploded"), HTTPException(status_code=502, detail="upstream")],
+    ids=["runtime_error", "http_exception_after_ownership_check"],
+)
+def test_stream_generation_failure_in_own_conversation_is_still_saved(monkeypatch, tmp_path, failure):
+    """擁有者檢查通過之後的失敗（含生成階段丟出的 HTTPException）仍要把「回答生成失敗」
+    存進自己的對話，並以 error＋done 結束串流。
+
+    ask-stream 的錯誤處理只在擁有者檢查**之前**的失敗才不存訊息；這裡守住另一半，
+    免得把「遇到 HTTPException 一律不存」這種過寬的改法當成修補。
+    """
+    main, db = _fresh_app(monkeypatch, tmp_path)
+
+    async def fake_retrieve(question, rows, settings, history, user_id, source_ids=None, **kwargs):
+        return [{"id": 1, "source_id": 10, "filename": "e.pdf", "location": "p1", "text": "證據", "score": 0.9}]
+
+    async def failing_stream(question, chunks, settings, **kwargs):
+        raise failure
+        yield  # pragma: no cover — 讓它是 async generator
+
+    monkeypatch.setattr(main, "retrieve", fake_retrieve)
+    monkeypatch.setattr(main, "generate_answer_stream", failing_stream)
+
+    with TestClient(main.app) as client:
+        _login(client)
+        user, notebook_id = _seed_notebook(db)
+        _seed_indexed_source(db, user["id"], notebook_id)
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO llm_settings (id, provider, base_url, api_key, chat_model, embedding_model) "
+                "VALUES (1, 'openai_compatible', 'https://x/v1', ?, 'chat', 'embed')",
+                (db.encrypt_for_storage("sk-test"),),
+            )
+            conversation_id = conn.execute(
+                "INSERT INTO conversations (user_id, notebook_id, title) VALUES (?, ?, '舊對話')",
+                (user["id"], notebook_id),
+            ).lastrowid
+        resp = client.post(
+            f"/notebooks/{notebook_id}/chat/ask-stream",
+            data={"question": "會失敗", "conversation_id": str(conversation_id)},
+        )
+
+    assert resp.status_code == 200
+    names = [name for name, _ in _sse_events(resp.text)]
+    assert names[0] == "init"
+    assert names[-2:] == ["error", "done"]
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT conversation_id, role FROM messages ORDER BY id"
+        ).fetchall()
+    assert [(r["conversation_id"], r["role"]) for r in rows] == [
+        (conversation_id, "user"),
+        (conversation_id, "assistant"),
+    ]
+    _answer, _citations, metadata = _last_assistant(db)
+    assert metadata["outcome"] == "error"
 
 
 def test_stream_with_the_default_gate_buffers_then_delivers_the_answer_once(monkeypatch, tmp_path):
