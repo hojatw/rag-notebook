@@ -134,6 +134,17 @@
 - **`joserfc` 1.8.0 的 JWT 驗證變嚴**：`exp` 等於目前時間的 token 現在會被拒絕，`exp`／`nbf`／`iat`
   為 NaN、Infinity、True／False 也會被拒絕；並要求 Python 3.11 以上（本專案用 3.12）。
   只影響 OIDC SSO 登入；上線後請走一次真實 SSO 確認。
+- `python-multipart` 0.0.33 → 0.0.34（#213）、`fastapi` 0.162.0 → 0.165.0（#216）、
+  `playwright` 1.63.0 → 1.65.2（#211，僅開發用）、`pdfplumber` 0.11.10 → 0.11.11（#214）、
+  `pypdf` 6.21.4 → 7.2.0（#215）。五項合在一起跑過全套測試，合併後 `main` 的 CI 通過。
+  重建 image 或重跑 `./setup.sh` 即可。
+- **`fastapi` 0.165.0 要求 `starlette` 1.6.0 以上**（安裝時自動升級）。新增的請求大小與表單限制
+  本專案沒有設定，預設值下上傳行為不變。
+- **`pypdf` 跨大版號（7.x）**，包含數項針對惡意 PDF 的記憶體與解碼上限。以 24 份實際 PDF 比對
+  6.21.4 與 7.2.0：20 份抽出的文字有差異，全部只在空白與換行，大綱一致。pypdf 只用於
+  pdfplumber 抽不到內容時的備援抽取與讀取 PDF 大綱；既有索引不受影響，不必重新索引。
+- **`playwright` 1.65.2 換了 Chromium 版本**：本機要跑 `tests/test_markdown_render.py`，
+  需重跑 `python -m playwright install chromium`，否則該組測試會略過。
 
 ## [0.11.0] - 2026-10-25
 
