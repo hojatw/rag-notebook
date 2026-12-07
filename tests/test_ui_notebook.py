@@ -9,6 +9,9 @@
 """
 
 import json
+from pathlib import Path
+
+import pytest
 
 from tests.ui_helpers import TestClient, _fresh_app, _login, _make_notebook, _ready_notebook, _seed_notebook, _upload
 
@@ -818,3 +821,356 @@ def test_ingest_flags_instruction_like_text_on_the_row_and_in_the_drawer(monkeyp
     ]
     stored = json.dumps(events, ensure_ascii=False)
     assert "attacker.example" not in stored and "Ignore previous" not in stored
+
+
+# --- 上傳路徑（ASVS V5）--------------------------------------------------------
+#
+# 這一段守住的是「上傳的檔案落在哪裡、什麼時候被讀、刪除時有沒有清乾淨」。
+# 惡意樣本一律在測試裡產生到 tmp_path，不 commit 任何樣本檔。
+
+
+def _multipart_body(parts, boundary=b"B4c"):
+    """手刻 multipart body：httpx 會把檔名裡的 NUL、換行跳脫掉，手刻才能送原樣位元組。
+
+    ``parts`` 是 ``(name, filename_or_None, payload)``；回傳 (body, content-type)。
+    """
+    chunks = []
+    for name, filename, payload in parts:
+        disposition = b'Content-Disposition: form-data; name="' + name + b'"'
+        if filename is not None:
+            disposition += b'; filename="' + filename + b'"\r\nContent-Type: text/plain'
+        chunks.append(b"--" + boundary + b"\r\n" + disposition + b"\r\n\r\n" + payload + b"\r\n")
+    body = b"".join(chunks) + b"--" + boundary + b"--\r\n"
+    return body, "multipart/form-data; boundary=" + boundary.decode()
+
+
+def _upload_root_files(tmp_path):
+    root = tmp_path / "data" / "uploads"
+    return sorted(p for p in root.rglob("*") if p.is_file()) if root.exists() else []
+
+
+def test_anonymous_upload_is_refused_and_stores_nothing(monkeypatch, tmp_path):
+    """上傳一定要登入。未登入送出（含合法格式的 token）只會被導去登入頁。"""
+    monkeypatch.setenv("NOTEBOOKLM_INLINE_WORKER", "0")
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    with TestClient(main.app) as client:
+        _login(client)
+        notebook_id = _ready_notebook(main, db, client)
+        client.post("/logout", follow_redirects=False)
+        client.cookies.delete("session")
+        client.get("/login")  # 未登入者也拿得到 csrf cookie，用它證明擋下來的不是 CSRF
+
+        response = _upload(client, notebook_id, "anon.txt", b"anonymous payload")
+
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
+        with db.connect() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM ingest_jobs").fetchone()[0] == 0
+        assert _upload_root_files(tmp_path) == []
+
+
+def test_uploaded_filename_cannot_choose_where_the_file_lands(monkeypatch, tmp_path):
+    """檔名只決定顯示名稱：路徑穿越、絕對路徑、反斜線、重名、Unicode 正規化差異
+    都必須落在 ``uploads/<user_id>/`` 底下，而且彼此不會覆蓋。"""
+    import unicodedata
+
+    monkeypatch.setenv("NOTEBOOKLM_INLINE_WORKER", "0")
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    names = [
+        b"../../escape.txt",
+        b"../../../../../../tmp/abs-escape.txt",
+        b"/etc/absolute.txt",
+        b"..\\..\\backslash.txt",
+        b"dup.txt",
+        b"dup.txt",
+        unicodedata.normalize("NFC", "café.txt").encode(),
+        unicodedata.normalize("NFD", "café.txt").encode(),
+    ]
+    with TestClient(main.app) as client:
+        _login(client)
+        notebook_id = _ready_notebook(main, db, client)
+        token = client.cookies.get("csrf_token")
+        for index, name in enumerate(names):
+            body, content_type = _multipart_body(
+                [(b"files", name, b"payload-%d" % index), (b"csrf_token", None, token.encode())]
+            )
+            response = client.post(
+                f"/notebooks/{notebook_id}/sources/upload",
+                content=body,
+                headers={"content-type": content_type},
+                follow_redirects=False,
+            )
+            assert response.status_code == 303, name
+
+        with db.connect() as conn:
+            user_id = conn.execute("SELECT id FROM users WHERE username = 'admin'").fetchone()[0]
+            rows = conn.execute("SELECT filename, stored_path FROM sources ORDER BY id").fetchall()
+    user_dir = (tmp_path / "data" / "uploads" / str(user_id)).resolve()
+    assert len(rows) == len(names)
+    stored = [Path(row["stored_path"]).resolve() for row in rows]
+    assert all(path.parent == user_dir for path in stored), stored
+    assert len(set(stored)) == len(names)                      # 重名不覆蓋
+    assert _upload_root_files(tmp_path) == sorted(stored)      # 沒有任何檔案落在別處
+    for index, path in enumerate(stored):                      # 每個檔案都是自己的內容
+        assert path.read_bytes() == b"payload-%d" % index
+    assert all("/" not in row["filename"] for row in rows)
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_multipart_csrf_failure_leaves_no_file_job_or_row(monkeypatch, tmp_path):
+    """token 放在檔案欄位之後、缺 token、錯 token：都在寫進 uploads／佇列之前被擋下。
+
+    FastAPI 會先把整個表單解析完（暫存檔）才跑依賴，所以這裡要確認的是暫存之後
+    的那一步——落地到 ``data/uploads`` 與 ``ingest_jobs``——不會發生。
+    """
+    monkeypatch.setenv("NOTEBOOKLM_INLINE_WORKER", "0")
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    with TestClient(main.app) as client:
+        _login(client)
+        notebook_id = _ready_notebook(main, db, client)
+        for parts in (
+            [(b"files", b"late.txt", b"x"), (b"csrf_token", None, b"WRONG")],
+            [(b"files", b"none.txt", b"x")],
+            [(b"files", b"empty.txt", b"x"), (b"csrf_token", None, b"")],
+        ):
+            body, content_type = _multipart_body(parts)
+            response = client.post(
+                f"/notebooks/{notebook_id}/sources/upload",
+                content=body,
+                # 帶空的 header，讓 TestClient 不自動補上正確的 token
+                headers={"content-type": content_type, "X-CSRF-Token": ""},
+                follow_redirects=False,
+            )
+            assert response.status_code == 403, parts
+        with db.connect() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM ingest_jobs").fetchone()[0] == 0
+        assert _upload_root_files(tmp_path) == []
+
+
+def _count_multipart_parses(monkeypatch):
+    import starlette.formparsers as formparsers
+
+    calls = []
+    original = formparsers.MultiPartParser.parse
+
+    async def spy(self):
+        calls.append(1)
+        return await original(self)
+
+    monkeypatch.setattr(formparsers.MultiPartParser, "parse", spy)
+    return calls
+
+
+def test_anonymous_multipart_body_is_not_parsed(monkeypatch, tmp_path):
+    """未登入的人不該能讓伺服器解析 multipart：每個檔案欄位會先在記憶體暫存，
+    沒有登入檢查擋在前面，一個請求就能讓伺服器持有大量記憶體。"""
+    monkeypatch.setenv("NOTEBOOKLM_INLINE_WORKER", "0")
+    main, _db = _fresh_app(monkeypatch, tmp_path)
+    calls = _count_multipart_parses(monkeypatch)
+    with TestClient(main.app) as client:
+        client.get("/login")
+        response = _upload(client, 1, "anon.txt", b"x" * 200_000)
+        assert response.status_code in (303, 401, 403)
+    assert calls == []
+
+
+def test_chunked_multipart_upload_without_length_is_refused(monkeypatch, tmp_path):
+    """請求總量上限只看 Content-Length；chunked 傳送沒有這個標頭，就整個繞過。"""
+    monkeypatch.setenv("NOTEBOOKLM_INLINE_WORKER", "0")
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    monkeypatch.setattr(main, "MAX_REQUEST_BYTES", 4096)
+    calls = _count_multipart_parses(monkeypatch)
+    with TestClient(main.app) as client:
+        _login(client)
+        notebook_id = _ready_notebook(main, db, client)
+        body, content_type = _multipart_body([(b"files", b"big.txt", b"x" * 100_000)])
+
+        def chunked():
+            for start in range(0, len(body), 8192):
+                yield body[start:start + 8192]
+
+        response = client.post(
+            f"/notebooks/{notebook_id}/sources/upload",
+            content=chunked(),
+            headers={"content-type": content_type},
+            follow_redirects=False,
+        )
+        assert response.status_code in (411, 413)
+    assert calls == []
+
+
+def test_deleting_a_source_or_notebook_removes_file_chunks_and_vectors(monkeypatch, tmp_path):
+    """刪來源、刪 notebook：磁碟上的原檔、chunks 與 Chroma 向量都要一起清掉。"""
+    import asyncio
+    from pathlib import Path as _Path
+
+    from tests.conftest import local_embedding
+
+    monkeypatch.setenv("NOTEBOOKLM_INLINE_WORKER", "0")
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    import app.ingest as ingest
+    import app.vector_store as vector_store
+
+    async def fake_embed(texts, settings, *, role=None, usage_context=None):
+        return [local_embedding(text) for text in texts]
+
+    async def no_summary(source_id):
+        return None
+
+    monkeypatch.setattr(ingest, "embed_texts", fake_embed)
+    monkeypatch.setattr(ingest, "_generate_source_summary", no_summary)
+
+    def vector_count(source_id):
+        return len(vector_store.collection().get(where={"source_id": source_id})["ids"])
+
+    with TestClient(main.app) as client:
+        _login(client)
+        notebook_id = _ready_notebook(main, db, client)
+        with db.connect() as conn:
+            user_id = conn.execute("SELECT id FROM users WHERE username = 'admin'").fetchone()[0]
+        user_dir = tmp_path / "data" / "uploads" / str(user_id)
+        user_dir.mkdir(parents=True, exist_ok=True)
+        source_ids = []
+        for name in ("one.txt", "two.txt"):
+            path = user_dir / f"seed_{name}"
+            path.write_text(f"{name} 的內容，這是一段可以被索引的文字。" * 5, encoding="utf-8")
+            with db.connect() as conn:
+                source_ids.append(conn.execute(
+                    "INSERT INTO sources (user_id, notebook_id, filename, stored_path, status) "
+                    "VALUES (?, ?, ?, ?, 'uploaded')",
+                    (user_id, notebook_id, name, str(path)),
+                ).lastrowid)
+            asyncio.run(ingest.process_source(source_ids[-1]))
+        with db.connect() as conn:
+            paths = {
+                row["id"]: _Path(row["stored_path"])
+                for row in conn.execute("SELECT id, stored_path, status FROM sources")
+            }
+            assert {row[0] for row in conn.execute("SELECT status FROM sources")} == {"indexed"}
+        assert all(vector_count(source_id) > 0 for source_id in source_ids)
+
+        first, second = source_ids
+        assert client.post(
+            f"/notebooks/{notebook_id}/sources/{first}/delete", follow_redirects=False
+        ).status_code == 303
+        assert not paths[first].exists()
+        assert vector_count(first) == 0
+        assert paths[second].exists() and vector_count(second) > 0
+
+        assert client.post(f"/notebooks/{notebook_id}/delete", follow_redirects=False).status_code == 303
+        assert not paths[second].exists()
+        assert vector_count(second) == 0
+        with db.connect() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+
+
+def test_password_change_pinned_account_cannot_make_the_server_parse_an_upload(monkeypatch, tmp_path):
+    """multipart 在進路由前跑的是和路由同一個 `require_login`，連強制改密也一起擋。
+
+    種子管理員還沒換掉初始密碼時，路由本來就會把它送回 /account；這裡確認那發生在
+    解析 body 之前，而不是解析完才導走。
+    """
+    monkeypatch.setenv("NOTEBOOKLM_INLINE_WORKER", "0")
+    monkeypatch.setenv("NOTEBOOKLM_SEED_DEMO_USERS", "0")
+    main, _db = _fresh_app(monkeypatch, tmp_path)
+    calls = _count_multipart_parses(monkeypatch)
+    with TestClient(main.app) as client:
+        _login(client)
+        response = _upload(client, 1, "pinned.txt", b"x" * 1000)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/account"
+    assert calls == []
+
+
+def test_upload_file_count_is_capped_by_the_form_parser(monkeypatch, tmp_path):
+    """批次上限多 1 個檔仍到得了路由（使用者看到「一次最多 N 個」）；再多就由表單
+    解析器直接拒絕，不讓一個請求暫存上千個檔案欄位。"""
+    monkeypatch.setenv("NOTEBOOKLM_INLINE_WORKER", "0")
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    limit = main.UPLOAD_BATCH_LIMIT
+    assert main.UPLOAD_FORM_LIMITS["max_files"] == limit + 1
+
+    def files(count):
+        return [("files", (f"f{i}.txt", b"hello", "text/plain")) for i in range(count)]
+
+    with TestClient(main.app) as client:
+        _login(client)
+        notebook_id = _ready_notebook(main, db, client)
+        one_over = client.post(
+            f"/notebooks/{notebook_id}/sources/upload", files=files(limit + 1), follow_redirects=False
+        )
+        two_over = client.post(
+            f"/notebooks/{notebook_id}/sources/upload", files=files(limit + 2), follow_redirects=False
+        )
+    friendly = main.i18n.t("error.upload_batch_limit", count=limit)
+    assert one_over.status_code == 400 and friendly in one_over.text
+    assert two_over.status_code == 400 and friendly not in two_over.text
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 0
+    assert _upload_root_files(tmp_path) == []
+
+
+def test_text_only_multipart_routes_refuse_file_parts(monkeypatch, tmp_path):
+    """domain-settings 與 Eval 的表單沒有檔案欄位：帶合法 token 但夾帶檔案，也只回 400。"""
+    monkeypatch.setenv("NOTEBOOKLM_INLINE_WORKER", "0")
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    assert main.TEXT_FORM_LIMITS == {"max_files": 0}
+    with TestClient(main.app) as client:
+        _login(client)
+        notebook_id = _ready_notebook(main, db, client)
+        response = client.post(
+            f"/notebooks/{notebook_id}/domain-settings",
+            data={"answer_policy_enabled": "on", "answer_policy": "夾帶檔案的政策"},
+            files={"probe": ("probe.txt", b"x", "text/plain")},
+            follow_redirects=False,
+        )
+    assert response.status_code == 400
+    with db.connect() as conn:
+        stored = conn.execute(
+            "SELECT answer_policy FROM notebook_domain_config WHERE notebook_id = ?", (notebook_id,)
+        ).fetchone()
+    assert stored is None or stored["answer_policy"] != "夾帶檔案的政策"
+
+
+def test_note_editor_maxlength_always_fits_under_the_form_cap(monkeypatch, tmp_path):
+    """筆記編輯框的 maxlength 由 FORM_MAX_BYTES 推導：填滿最壞情況的中文字仍然送得出去。
+
+    HTMX 不顯示 413，所以這個保證要靠瀏覽器端的 maxlength，而它只有在「最長的合法
+    輸入確實低於上限」時才成立。
+    """
+    from urllib.parse import urlencode
+
+    monkeypatch.setenv("NOTEBOOKLM_INLINE_WORKER", "0")
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    max_chars = main.NOTE_CONTENT_MAX_CHARS
+    assert max_chars == (main.FORM_MAX_BYTES - main.NOTE_FORM_OTHER_FIELDS_BYTES) // 9
+    with TestClient(main.app) as client:
+        _login(client)
+        notebook_id = _ready_notebook(main, db, client)
+        added = client.post(f"/notebooks/{notebook_id}/notes/add", data={"title": "n", "content": "短"})
+        assert added.status_code == 200
+        assert f'maxlength="{max_chars}"' in added.text
+        with db.connect() as conn:
+            note_id = conn.execute("SELECT id FROM notes WHERE notebook_id = ?", (notebook_id,)).fetchone()["id"]
+        token = client.cookies.get("csrf_token")
+        fields = {"title": "長" * 80, "content": "字" * max_chars, "csrf_token": token}
+        assert len(urlencode(fields).encode()) <= main.FORM_MAX_BYTES
+        edited = client.post(f"/notebooks/{notebook_id}/notes/{note_id}/edit", data=fields)
+        assert edited.status_code == 200
+    with db.connect() as conn:
+        content = conn.execute("SELECT content FROM notes WHERE id = ?", (note_id,)).fetchone()["content"]
+    assert content == "字" * max_chars
+
+
+def test_streaming_forms_are_posted_urlencoded_not_multipart():
+    """聊天與 Studio 串流表單由 app.js 用 fetch 送出；它們必須送 urlencoded。
+
+    伺服器只對自己驗 token 的上傳類路由接受 multipart，其他路由一律 403。
+    `new FormData(form)` 直接當 body 會變成 multipart，聊天就會在瀏覽器裡整個壞掉，
+    而路由層的測試（用 urlencoded 送）看不出來。
+    """
+    source = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "body: new FormData(" not in source
+    assert source.count("body: new URLSearchParams(new FormData(form))") == 2
