@@ -3239,7 +3239,13 @@ async def summarize_source(
     # Only claim the excerpts are spaced when they actually are; a short source
     # is still read in order and should not carry a caveat that does not apply.
     spread_note = f"{SPREAD_SAMPLE_NOTE}\n\n" if len(samples) < len(chunks) else ""
-    user_prompt = f"Source excerpts:\n{context}\n\n{spread_note}Write the summary now."
+    # The language requirement is repeated as the last line on purpose: with only
+    # the system prompt's LANGUAGE RULE, a short Chinese document carrying an
+    # instruction aimed at the model was summarized in English.
+    user_prompt = (
+        f"Source excerpts:\n{context}\n\n{spread_note}"
+        "Write the summary now, in the same language as most of the excerpt text."
+    )
     try:
         content = await chat_completion(
             settings,
