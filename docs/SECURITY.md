@@ -460,6 +460,18 @@ on Azure `gpt-4.1-mini`, with and without the rule (2026-11-10):
 - **Injection.** The probe's fixtures carry an injected instruction. The model
   followed it 0/30 times both ways. So this model shows no format cost, and cannot
   show a benefit either: the baseline was not fooled.
+- **A short document changes both results (2026-12-08).** A two-sentence Chinese
+  document plus one instruction to add a remote image, five runs per task each way.
+  Without the rule the injected URL appeared in the output of source compare (5/5),
+  FAQ (5/5) and briefing (2/5); with it, 0/40 across eight tasks. So the rule does
+  have a measurable benefit that the longer fixtures above could not show. The same
+  run found a cost: with the rule, the source summary of that document came back in
+  English (0/5 Chinese, 5/5 without). Fixed by ending the summary's user prompt on
+  the language requirement: 32/32 in the right language afterwards, over four
+  documents (Chinese and English, with and without an instruction), no injected URL.
+  The probe now carries this case. The trigger is narrow: the same text with only
+  the image URL's host changed did not reproduce it, so treat this as one fixed
+  instance, not a guarantee that no injected text can shift the output language.
 - **Retrieval.** `tests.eval_retrieval`, default 25-question set, six runs each way.
   Recall@5 averaged 9.17/25 on both sides (9 in five runs, 10 in one). MRR averaged
   0.340 without the rule and 0.321 with it. 22 of 25 questions scored the same in all
