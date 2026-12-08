@@ -447,6 +447,29 @@ def test_summarize_source_returns_empty_without_settings():
     assert asyncio.run(summarize_source([], {"api_key": "x", "chat_model": "m"})) == ""
 
 
+def test_summarize_source_user_prompt_ends_on_the_language_requirement(monkeypatch):
+    """The last thing the model reads must pin the summary to the excerpts' language.
+
+    With only the system prompt's LANGUAGE RULE, a short Chinese document that
+    contains an instruction aimed at the model came back summarized in English.
+    The behaviour itself needs a real model (`tests.probe_task_prompt_formats`);
+    this holds the line that fixed it.
+    """
+    captured = {}
+
+    async def fake_chat(settings, user_prompt, system_prompt, temperature=None, **kwargs):
+        captured["user_prompt"] = user_prompt
+        return "摘要"
+
+    monkeypatch.setattr("app.llm.chat_completion", fake_chat)
+    chunks = [{"location": "document", "text": "藍鯨 X200 的聯絡窗口是服務部。"}]
+    asyncio.run(summarize_source(chunks, {"api_key": "x", "chat_model": "m"}))
+
+    assert captured["user_prompt"].endswith(
+        "Write the summary now, in the same language as most of the excerpt text."
+    )
+
+
 def test_generate_briefing_returns_empty_without_summaries_or_settings():
     """Briefing helper short-circuits on empty summaries or missing settings."""
     assert asyncio.run(generate_briefing([], {"api_key": "x", "chat_model": "m"})) == ""
