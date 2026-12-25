@@ -392,7 +392,7 @@ exception and its full traceback.
 
 | Variable | Accepts | If invalid |
 |---|---|---|
-| `NOTEBOOKLM_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` (any case) | uses `INFO` and logs `log_level_invalid` |
+| `NOTEBOOKLM_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, or the aliases `WARN` and `FATAL` (any case) | uses `INFO` and logs `log_level_invalid` |
 | `NOTEBOOKLM_LOG_MAX_BYTES` | whole number, 0 or more; 0 turns rotation off | the process does not start |
 | `NOTEBOOKLM_LOG_BACKUP_COUNT` | whole number, 0 or more; 0 turns rotation off | the process does not start |
 | `NOTEBOOKLM_WORKER_ID` | 1–32 ASCII letters, digits, `-` or `_`, starting with a letter or digit | the worker does not start |
@@ -436,11 +436,13 @@ store, see `O4` in [`ROADMAP.md`](ROADMAP.md).
 
 **What is kept out of the logs.** Records hold ids, counts and error messages,
 not API keys, source text, prompts or model output. Two places are filtered for
-that: a provider's error message has our key and any text we sent replaced with
+that: a provider's error message has our key and the text we sent replaced with
 `[redacted]`, and the PDF parser's own `DEBUG` output, which prints the document,
-is suppressed. File names are logged. An exception raised inside a file parser is
-logged with its message as is, and a parser may quote a short value from the file
-there.
+is suppressed. Both have limits. The first works by matching, so a single short
+word, or an echo the provider has itself reworded or cut short, can remain; set
+`[llm_retry] error_body_chars = 0` to drop provider details altogether. File names
+are logged. An exception raised inside a file parser is logged with its message as
+is, and a parser may quote a short value from the file there.
 
 ## Verification
 
