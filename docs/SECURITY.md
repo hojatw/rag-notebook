@@ -115,7 +115,8 @@ treated as abstention. Two invariants hold in every configuration:
 2026-12-25). `governance.citation_state` classifies the final text against the excerpts
 the prompt actually held: `valid`, `none` (no `[N]`), or `out_of_range` (only numbers the
 prompt never had). For the last two the page lists the prompted excerpts under a fixed
-notice that they were retrieved, not cited. Both paths store the code as
+notice that they were retrieved, not cited; the conversation export uses the same
+sentence. Both paths store the code as
 `metadata.cite_state`; a refusal stores none and lists no sources. The code is a format
 check: `valid` does not mean the cited excerpt supports the claim.
 
