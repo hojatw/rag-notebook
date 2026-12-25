@@ -14,7 +14,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from . import i18n, system_settings
+from . import conformance, i18n, system_settings
 from .db import (
     connect,
     dumps,
@@ -104,6 +104,22 @@ def _chat_diagnostics_view(*, just_tested: bool) -> dict[str, Any]:
     return {"active": chat_diagnostic_for(active), "tested_unsaved": tested}
 
 
+def _conformance_view() -> dict[str, Any]:
+    """What the behaviour card shows, always about the saved connection.
+
+    Reads the decrypted row for the same reason as `_chat_diagnostics_view`.
+    """
+    with connect() as conn:
+        active = load_llm_settings(conn) or {}
+    state, result = conformance.conformance_for(active)
+    return {
+        "state": state,
+        "result": result,
+        "checks": conformance.CHECKS,
+        "configured": bool(active.get("chat_model")),
+    }
+
+
 def _settings_context(
     user: dict,
     settings: dict[str, Any],
@@ -115,6 +131,7 @@ def _settings_context(
     ingest_notice: str = "",
     ingest_error: str = "",
     ingest_submitted: dict[str, str] | None = None,
+    conformance_reminder: bool = False,
 ) -> dict[str, Any]:
     return {
         "user": user,
@@ -128,6 +145,8 @@ def _settings_context(
         # result the admin is looking at instead of at the top of the page.
         "diagnostic_kind": diagnostic_kind,
         "chat_diagnostics": _chat_diagnostics_view(just_tested=diagnostic_kind == "chat"),
+        "conformance": _conformance_view(),
+        "conformance_reminder": conformance_reminder,
         "active_tab": active_tab,
         "diagnostic_status_labels": {
             "succeeded": i18n.t("settings.status_succeeded"),
@@ -152,6 +171,7 @@ def render_settings(
     ingest_notice: str = "",
     ingest_error: str = "",
     ingest_submitted: dict[str, str] | None = None,
+    conformance_reminder: bool = False,
     status_code: int = 200,
 ) -> HTMLResponse:
     return render(
@@ -167,6 +187,7 @@ def render_settings(
             ingest_notice=ingest_notice,
             ingest_error=ingest_error,
             ingest_submitted=ingest_submitted,
+            conformance_reminder=conformance_reminder,
         ),
         status_code=status_code,
     )
@@ -383,23 +404,45 @@ def _chat_results_by_connection(
         if fingerprint:
             kept.pop(fingerprint, None)
             kept[fingerprint] = item
+    _evict_oldest_connections(kept, active_fingerprint)
+    return kept
+
+
+def _evict_oldest_connections(kept: dict[str, Any], active_fingerprint: str) -> None:
+    """Trim a per-connection map (oldest first) in place, never dropping the one in use."""
     for fingerprint in list(kept):
         if len(kept) <= CHAT_DIAGNOSTICS_KEPT:
             break
         if fingerprint != active_fingerprint:
             del kept[fingerprint]
-    return kept
+
+
+def _load_diagnostics(conn) -> dict[str, Any]:
+    row = conn.execute("SELECT diagnostics_json FROM llm_settings WHERE id = 1").fetchone()
+    try:
+        diagnostics = loads(row["diagnostics_json"] or "{}") if row else {}
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return diagnostics if isinstance(diagnostics, dict) else {}
+
+
+def store_conformance_result(result: dict[str, Any], checked_settings: dict[str, Any]) -> dict[str, Any]:
+    """File a run under the connection it was made on, which may no longer be the saved one."""
+    fingerprint = chat_settings_fingerprint(checked_settings)
+    with connect() as conn:
+        diagnostics = _load_diagnostics(conn)
+        stored = diagnostics.get(conformance.CONFORMANCE_BY_CONNECTION)
+        kept = dict(stored) if isinstance(stored, dict) else {}
+        kept[fingerprint] = conformance.merge_attempt(kept.pop(fingerprint, None), result, checked_settings)
+        _evict_oldest_connections(kept, chat_settings_fingerprint(load_llm_settings(conn) or {}))
+        diagnostics[conformance.CONFORMANCE_BY_CONNECTION] = kept
+        conn.execute("UPDATE llm_settings SET diagnostics_json = ? WHERE id = 1", (dumps(diagnostics),))
+        return load_llm_settings_for_display(conn)
 
 
 def store_llm_diagnostic(kind: str, result: dict[str, Any]) -> dict[str, Any]:
     with connect() as conn:
-        row = conn.execute("SELECT diagnostics_json FROM llm_settings WHERE id = 1").fetchone()
-        try:
-            diagnostics = loads(row["diagnostics_json"] or "{}") if row else {}
-        except (TypeError, json.JSONDecodeError):
-            diagnostics = {}
-        if not isinstance(diagnostics, dict):
-            diagnostics = {}
+        diagnostics = _load_diagnostics(conn)
         if kind == "chat":
             diagnostics[CHAT_DIAGNOSTICS_BY_CONNECTION] = _chat_results_by_connection(
                 diagnostics, result,
@@ -490,6 +533,45 @@ async def test_chat_settings(
     # Non-HTMX fallback keeps the endpoint usable without JS (and keeps direct
     # POSTs in tests meaningful), at the cost of the full re-render.
     return render_settings(request, user, settings, diagnostic_notice=notice, diagnostic_kind="chat")
+
+
+@router.post("/settings/check-behavior", response_class=HTMLResponse)
+async def check_model_behavior(request: Request, user: Annotated[dict, Depends(require_admin)]):
+    """Run the behaviour check (Q0-7) on the saved chat connection.
+
+    Takes no form values on purpose: only the saved row carries the excerpt-format
+    and JSON switches live questions run with.
+    """
+    with connect() as conn:
+        active = load_llm_settings(conn) or {}
+    if not active.get("chat_model"):
+        raise HTTPException(status_code=400, detail=i18n.t("error.conformance_no_chat_model"))
+    result = await conformance.run_conformance_check(active, usage_context={"user_id": user["id"]})
+    result["checked_at"] = utc_timestamp()
+    settings = store_conformance_result(result, active)
+    record_audit_event(
+        request,
+        user,
+        "llm_settings_check_behavior",
+        "llm_settings",
+        1,
+        {
+            "model": result["model"],
+            "calls": result["calls"],
+            "latency_ms": result["latency_ms"],
+            "checks": {
+                name: {"passed": item["passed"], "inconclusive": item["inconclusive"], "total": item["total"]}
+                for name, item in result["checks"].items()
+            },
+        },
+        "normal",
+    )
+    context = _settings_context(user, settings, diagnostic_kind="conformance")
+    context["conformance_ran"] = "judged" if conformance.has_verdict(result) else "no_verdict"
+    if request.headers.get("HX-Request") == "true":
+        # Also empties the reminder next to "saved", which is no longer true.
+        return render(request, "_settings_conformance.html", {**context, "clear_conformance_reminder": True})
+    return render(request, "settings.html", context)
 
 
 @router.post("/settings/test-embedding", response_class=HTMLResponse)
@@ -810,6 +892,18 @@ async def update_settings(
             ),
         )
         settings = load_llm_settings_for_display(conn)
+        saved_settings = load_llm_settings(conn) or {}
+    # Only when this save changed what the check covers, so that editing the
+    # embedding side does not nag about chat.
+    chat_changed = (
+        chat_settings_fingerprint(saved_settings) != chat_settings_fingerprint(existing_decrypted)
+        or conformance.request_switches(saved_settings) != conformance.request_switches(existing_decrypted)
+    )
+    needs_check = (
+        chat_changed
+        and bool(saved_settings.get("chat_model"))
+        and conformance.conformance_for(saved_settings)[0] != conformance.STATE_CURRENT
+    )
     audited_fields = {
         "provider": {"before": existing.get("provider"), "after": provider},
         "base_url_set": {"before": bool((existing.get("base_url") or "").strip()), "after": bool(base_url.strip())},
@@ -878,4 +972,4 @@ async def update_settings(
         timeout_seconds,
         bool(api_key.strip()),
     )
-    return render_settings(request, user, settings, saved=True)
+    return render_settings(request, user, settings, saved=True, conformance_reminder=needs_check)

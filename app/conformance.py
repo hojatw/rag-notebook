@@ -178,6 +178,58 @@ def request_switches(settings: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# --- Reading a stored result -------------------------------------------------
+
+#: Key inside `llm_settings.diagnostics_json`: one result per chat connection,
+#: keyed by `chat_settings_fingerprint`. Apart from `chat_by_connection`, whose
+#: entries are replaced whole by every connection test.
+CONFORMANCE_BY_CONNECTION = "conformance_by_connection"
+
+STATE_UNCHECKED = "unchecked"
+STATE_STALE_VERSION = "stale_version"
+STATE_STALE_SWITCHES = "stale_switches"
+STATE_CURRENT = "current"
+
+
+def result_state(result: Any, settings: dict[str, Any]) -> str:
+    """Whether a stored result still describes what `settings` would send."""
+    if not isinstance(result, dict):
+        return STATE_UNCHECKED
+    if result.get("version") != check_version():
+        return STATE_STALE_VERSION
+    if any(result.get(key) != value for key, value in request_switches(settings).items()):
+        return STATE_STALE_SWITCHES
+    return STATE_CURRENT
+
+
+def conformance_for(settings: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    """The state and stored result for exactly this chat connection."""
+    diagnostics = settings.get("diagnostics")
+    stored = diagnostics.get(CONFORMANCE_BY_CONNECTION) if isinstance(diagnostics, dict) else None
+    result = stored.get(llm.chat_settings_fingerprint(settings)) if isinstance(stored, dict) else None
+    state = result_state(result, settings)
+    return state, (result if state != STATE_UNCHECKED else None)
+
+
+def has_verdict(result: dict[str, Any]) -> bool:
+    """True when at least one question could be judged."""
+    return any(item["total"] > item["inconclusive"] for item in result["checks"].values())
+
+
+def merge_attempt(previous: Any, result: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    """What to store after a run (decided by Philip, 2026-12-25; QUALITY.md Q0-7).
+
+    A run in which nothing could be judged says the host was unreachable, not that
+    the model behaves differently, so it only leaves a note on a result that is
+    still valid. Any verdict at all replaces the previous result whole: mixing
+    dates per behaviour would make the card impossible to read.
+    """
+    if has_verdict(result) or result_state(previous, settings) != STATE_CURRENT or not has_verdict(previous):
+        return result
+    error_class = next((item["error_class"] for item in result["checks"].values() if item.get("error_class")), "")
+    return {**previous, "last_attempt": {"checked_at": result["checked_at"], "error_class": error_class}}
+
+
 # --- Judging one reply -------------------------------------------------------
 
 
