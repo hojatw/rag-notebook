@@ -291,7 +291,7 @@ json.decoder.JSONDecodeError: Expecting ',' delimiter: line 7 column 24
 ## 6. Mac 上的 Docker 測試環境：從主機端讀資料庫，worker 反覆重啟
 
 **發生**：2026-12-25，在 Mac（Colima，virtiofs 共用資料夾）上實測 `0.12.0`
-（`7144c7d`）的 Docker 映像時。客戶環境沒有發生過。
+（`7144c7d`）的 Docker 映像時。客戶的 Linux 主機未實測；舊版也沒有做同樣的測試。
 
 **症狀**
 
