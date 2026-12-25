@@ -220,19 +220,21 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done
 
 #### R1／R2 進度（2026-10-26）
 
-- **R1 題集草稿完成，待人工確認。** 兩份文件是同一藥品（Keytruda）的美國 FDA 仿單
+- **R1 題集草稿完成（人工確認見下方 2026-12-25 進度）。** 兩份文件是同一藥品（Keytruda）的美國 FDA 仿單
   （英文，185 頁）與 TFDA 核准仿單（繁中，119 頁）。共 36 題，各 18 題，表格題 25 題，
-  其餘是跨段落、數值、中英混用題。比對字串都已逐條和抽出文字比對過。題集和原檔放在
+  其餘是跨段落、數值、中英混用題。比對字串當時是和另一個工具抽出的原始文字比對，
+  不是和 app 切出的 chunk 比對（2026-12-25 更正）。題集和原檔放在
   `local/q1_3_r1/`（不入版控）；人工確認完成前留在 `local/`，之後再決定是否搬進 `tests/`（2026-10-26 決定）。
 - **harness 支援外部題集：** `tests.eval_retrieval` 新增 `--questions` 與 `--notebook-id`。
   執行前要先把兩份 PDF 上傳到一個 notebook 並等它索引完成。**尚未實跑**：需要有
   embedding 連線的環境。
-- **R2 語料選定、題集草稿完成，待人工確認。** 領域依使用者實況定為藥品仿單（中英）、
+- **R2 語料選定、題集草稿完成（人工確認見下方 2026-12-25 進度）。** 領域依使用者實況定為藥品仿單（中英）、
   臨床報告、醫事法規（2026-10-26 Philip 定調）。語料 12 份：
   - 客戶提供目錄 5 份：CT-P39 臨床總覽與兩份 CSR、FDA 仿單另一版、Keytruda 中文仿單 DOCX。
   - 網路下載 7 份：藥事法（中、英）、藥品查驗登記審查準則、ICH E3／E6(R3)／E9(R1)、
     TFDA 藥品臨床試驗申請須知。
-  題集 49 題，含表格、條號查找、中英對照、跨文件題，比對字串都已逐條驗證。題集、語料
+  題集 49 題，含表格、條號查找、中英對照、跨文件題；比對字串當時只對原始文字驗證，不是對 app 的
+  chunk（2026-12-25 更正）。題集、語料
   和清單都在 `local/q1_3_r1/`（`eval_questions_r2.json`、`r2_corpus_candidates.md`），
   人工確認前不入版控。
 - **出題時發現的抽取問題（用 pypdf／python-docx 觀察到，待用 app 的抽取器驗證，可能另立項）：**
@@ -245,7 +247,24 @@ Status legend: `[ ]` todo · `[~]` in progress · `[x]` done
   - **韓文字型編碼：** CT-P39 PDF 使用 pypdf 不支援的韓文字型編碼（`UniKS-UTF16-H`），
     文字可能部分遺失。
   - **彙編文件重複收錄：** TFDA 申請須知內含舊版藥事法與審查準則，和獨立法規檔內容重複，
-    檢索可能命中任一份，評分要允許兩者。
+    檢索可能命中任一份，評分要允許兩者（2026-12-25 已由 `also_accept` 支援，見下）。
+
+#### 題集預審與評分規則（2026-12-25）
+
+- **預審完成。** R1 36 題、R2 49 題，共 85 題，對照原文與 app 切出的 chunk：通過 47、有疑問 17、錯誤 21。
+  草稿答案的數值都和原文一致；21 題「錯誤」中，19 題是比對字串在 chunk 裡一條都比不到，2 題是頁碼錯。
+- **更正：** 先前寫「比對字串都已逐條驗證」，比對的是原始文字，不是 app 的 chunk。R1 繁中仿單 18 題中有
+  9 題因此原本比不到：7 題是表格分隔（app 在欄位間加「 | 」），2 題是換行或空格。
+- **已依 Philip 裁決套用修正，並由 Philip 確認（2026-12-25）。** 85 題的 `status` 都是「已確認」，依據是預審
+  報告，**不是客戶認可的答案**，所以 `Q1-3` 不因此結案。題集、改前版本與報告（`review_2026-12-25.md`）仍在
+  `local/q1_3_r1/`，不入版控。
+- **同一答案出現在多份文件時都算對（Philip 裁決）。** 語料有 4 份同藥仿單，申請須知也重複收錄法規。60 題填了
+  選填欄位 `also_accept`，`tests.eval_retrieval` 已支援，並標示命中的是主要文件還是其他文件。
+  **刻意不做：** 後台 Eval Workbench（`app/evals.py`）不讀這個欄位。**重啟條件：** 要在後台跑這份題集，或客戶
+  環境的題目也有多份文件同答案時。
+- **還沒做：**
+  - `Q1-13`（切長句丟逗號）的修正合併後，用新的切段重跑一次字串比對（含 `also_accept`）。
+  - 在有 embedding 連線的環境實跑檢索。目前沒有這份題集的 Recall／MRR 數字。
 
 ### [ ] Q1-4 · Cross-lingual retrieval (e.g. Chinese question ↔ English sources)
 - **Issue:** A query only retrieves cross-language content through the **vector** arm (multilingual embedding); the **keyword** arm (`LIKE` on tokens) is dead across scripts, and cross-lingual cosine scores run lower — so a Chinese question against English-only sources retrieves fewer/weaker chunks (some trimmed by the `0.25` abstain threshold), yielding thin answers. Confirmed on a real notebook: the same Chinese questions answered richly once a same-language source was added. Same drug in EN (FDA label) + zh (仿單) is a ready-made test case.

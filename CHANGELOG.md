@@ -29,6 +29,9 @@
   worker 繼續匯入，只輸出到 console。
 - 新環境變數 `NOTEBOOKLM_WORKER_ID`、`NOTEBOOKLM_WORKER_LOG_FILE`；Compose 可從 `.env` 設定
   `NOTEBOOKLM_LOG_MAX_BYTES` 與 `NOTEBOOKLM_LOG_BACKUP_COUNT`。
+- **`tests.eval_retrieval` 的題目可加選填欄位 `also_accept`**（`Q1-3`）：同一答案出現在多份文件時，列出其他
+  可接受的檔名與各自的比對字串，命中任一份都算對；輸出會標示命中的是哪一份。沒有這個欄位的題集，評分與
+  輸出不變。後台的 Eval Workbench 不讀這個欄位。
 
 ### 變更
 
