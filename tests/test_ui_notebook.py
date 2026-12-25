@@ -485,6 +485,36 @@ def test_source_preview_shows_hidden_text_channels(monkeypatch, tmp_path):
         assert "diag.hidden_channel_" not in preview.text             # no raw keys leaked
 
 
+def test_source_preview_shows_standardised_variant_count(monkeypatch, tmp_path):
+    """Q1-12: the drawer says how many look-alike characters were standardised."""
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    from app import ingest as ingest_module
+
+    page = tmp_path / "page.txt"
+    page.write_text("\u2f64\u2f8e plain", encoding="utf-8")
+    extraction = ingest_module.extract_sections(page)
+    diagnostics = ingest_module.collect_ingest_diagnostics(
+        extraction, ingest_module.chunk_sections(extraction.sections)
+    )
+
+    with TestClient(main.app) as client:
+        _login(client)
+        nb_id, _msg_id = _make_notebook(db)
+        with db.connect() as conn:
+            user_id = conn.execute("SELECT id FROM users WHERE username = 'admin'").fetchone()["id"]
+            source_id = conn.execute(
+                "INSERT INTO sources (user_id, notebook_id, filename, stored_path, status, diagnostics_json) "
+                "VALUES (?, ?, 'page.txt', ?, 'indexed', ?)",
+                (user_id, nb_id, str(page), json.dumps(diagnostics)),
+            ).lastrowid
+
+        preview = client.get(f"/notebooks/{nb_id}/sources/{source_id}/preview")
+
+        assert preview.status_code == 200
+        assert "已轉成標準字的異體字：2 個" in preview.text
+        assert "用血 plain" in preview.text
+
+
 def _failed_extract_diagnostics() -> dict:
     """The diagnostics blob ingest persists when extraction yields nothing.
 

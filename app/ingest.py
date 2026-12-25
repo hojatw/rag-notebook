@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import i18n, system_settings
+from .cjk_variants import normalize_cjk_variants
 from .config import config
 from .db import connect, dumps, load_llm_settings
 from .governance import (
@@ -115,6 +116,25 @@ def _nonzero(counts: dict[str, int]) -> dict[str, int]:
     return {key: value for key, value in counts.items() if value}
 
 
+def _normalize_section_text(sections: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], int]:
+    """Standardise variant ideographs in the text; location labels stay as they are."""
+    normalized = []
+    total = 0
+    for location, text in sections:
+        text, count = normalize_cjk_variants(text)
+        normalized.append((location, text))
+        total += count
+    return normalized, total
+
+
+def _with_standard_characters(result: ExtractionResult) -> ExtractionResult:
+    """Apply :func:`_normalize_section_text` to a finished result and record the count."""
+    result.sections, count = _normalize_section_text(result.sections)
+    if count:
+        result.details["cjk_variants_normalized"] = count
+    return result
+
+
 def extract_sections(path: Path) -> ExtractionResult:
     """Extract text sections from a supported source file.
 
@@ -147,18 +167,22 @@ def extract_sections(path: Path) -> ExtractionResult:
     elif suffix in {".srt", ".vtt"}:
         # Returns a full result: the subtitle path now reports its own speaker /
         # timestamp signals, which T1e reads when pre-flighting customer files.
-        return _extract_subtitles(path)
+        return _with_standard_characters(_extract_subtitles(path))
     elif suffix in {".xlsx", ".csv"}:
         # Spreadsheets return fully-formed chunks (see _extract_spreadsheet).
-        return _extract_spreadsheet(path)
+        return _with_standard_characters(_extract_spreadsheet(path))
     elif suffix == ".pptx":
         # Slide sections flow through the normal chunker (short slides pack
         # together rather than becoming one tiny vector each).
-        return _extract_pptx(path)
+        return _with_standard_characters(_extract_pptx(path))
     else:
         sections = [("document", path.read_text(encoding="utf-8", errors="ignore"))]
         extractor = "plain_text"
+    # Before heading detection, which only recognises the standard 「第一章」.
+    sections, variant_count = _normalize_section_text(sections)
     details: dict[str, Any] = {}
+    if variant_count:
+        details["cjk_variants_normalized"] = variant_count
     if suffix in _STRUCTURE_SUFFIXES and sections:
         # A12 Phase 1: diagnostics only — sections are passed in read-only and
         # never changed, so chunking and the index stay exactly as before.

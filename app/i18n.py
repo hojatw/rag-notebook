@@ -135,6 +135,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "diag.warn_docx_hidden_text": "這份 Word 文件有約 {chars} 個字元套用了「隱藏」字型格式，在 Word 的一般檢視與列印中都看不到。這些文字仍會被索引，也可能出現在回答與引用中；如果不是你預期的內容，請檢查原始檔（Word：常用 → 顯示／隱藏編輯標記）。",
         "diag.warn_html_hidden_text": "這份網頁有約 {chars} 個字元被設為不顯示（visibility:hidden），用瀏覽器開啟時看不到。這些文字仍會被索引，也可能出現在回答與引用中；如果不是你預期的內容，請檢查原始檔。",
         "diag.hidden_text": "原始檔中不易看見的文字",
+        "diag.cjk_variants": "已轉成標準字的異體字",
+        "diag.cjk_variants_stats": "{count} 個（外觀相同但編碼不同，不轉換會搜尋不到；原始檔案未變更）",
         "diag.hidden_channel_docx_vanish": "Word 隱藏文字 {chars} 字元",
         "diag.hidden_channel_html_visibility_hidden": "網頁不顯示的元素 {chars} 字元",
         "diag.hidden_channel_html_attribute_text": "圖片替代文字與連結標題 {chars} 字元",
