@@ -558,7 +558,34 @@ Measured on *Test embedding model* and read back by `llm.embedding_window_budget
     - 目錄頁的續頁只要 2 行就合併。
     - 目錄頁目前只標記頁碼，「不要索引」留到 Phase 2 才做。
 
-    下一步：在真實語料上（含 R2 第一批）用診斷面板抽查偵測精度。Phase 0 抽查已看到兩種誤判：目錄中列出的表格標題，以及 DOCX 把長句套上 Heading 樣式。精度夠了才進 Phase 2。
+    （原訂下一步是抽查偵測精度，結果如下。）
+  - **抽查結果（2026-12-25）：沒過，不進 Phase 2。** 語料是 `Q1-3` 的 14 份文件；兩份 FDA 仿單幾乎相同，只計一份，剩 13 份，其中 11 份可以量測。門檻是逐份看：最近一層標題掛錯的內文 ≤ 5%，完整路徑掛錯 ≤ 10%。11 份沒有一份達標。標錯章節比沒標嚴重：沒標時讀者還有頁碼，標錯會讓讀者去錯的地方查證。Philip 裁決先改善偵測（PR 1）。
+  - **PR 1 狀態（2026-12-25）：偵測已改寫，仍只寫進診斷。** sections、切段、索引與引用都沒有改變。改善前後如下，掛錯以內文字數計：
+
+    | 文件 | 真標題 | 準確率 | 漏抓率 | 最近一層掛錯 | 完整路徑掛錯 |
+    |---|---|---|---|---|---|
+    | 4-1.pdf | 64 | 67% → 100% | 55% → 0% | 63% → 0% | 84% → 0% |
+    | 4-2-1.pdf | 201 | 70% → 100% | 54% → 0% | 48% → 0% | 75% → 0% |
+    | 4-2-2.pdf | 284 | 72% → 100% | 16% → 0% | 35% → 0% | 78% → 0% |
+    | TFDA 仿單 | 93 | 89% → 100% | 12% → 1% | 21% → 1% | 21% → 1% |
+    | FDA 仿單 | 77 | 76% → 100% | 26% → 0% | 57% → 0% | 92% → 0% |
+    | ICH_E3 | 129 | 0% → 100% | 100% → 1% | 全部沒有章節 → 0.4% | 全部沒有章節 → 0.4% |
+    | ICH_E9R1 | 16 | 100% → 100% | 13% → 0% | 17% → 0% | 17% → 0% |
+    | ICH_E6R3 | 141 | 97% → 100% | 18% → 0% | 28% → 0% | 97% → 0% |
+    | 藥事法 | 160 | 66% → 100% | 0% → 0% | 15% → 0% | 60% → 0% |
+    | 藥品查驗登記審查準則 | 148 | 31% → 100% | 1% → 0% | 60% → 0% | 90% → 0% |
+    | 藥事法英文版 | 160 | 11% → 100% | 99% → 0% | 94% → 0% | 94% → 0% |
+    | TFDA 申請須知（收錄多部法規） | — | — | — | 約 80% → 判為無結構 | — |
+    | 吉舒達 DOCX（排版表格） | — | — | — | 94% → 判為無結構 | — |
+
+    - **這些數字不能當驗收。** 規則就是看著這批文件調的，參考標題清單也倚賴編號，沒有真人標註，所以一定偏樂觀。
+    - **參考清單修正了兩處，改善前後都用同一份重算。** (1) 審查準則的兩個「第一節 通則」原本被對到同一個位置。(2) ICH_E6R3 的清單只取自目錄，漏了 20 條目錄沒列到的標題（例如 3.10.1.1 Risk Identification）；這些行和目錄列出的同層標題同為斜體，因此補入。若用沒補的 121 條清單，E6R3 是準確率 86%、最近一層掛錯 8.4%，未達 5%。
+    - **打散測試：** 把 14 份文件（含重複的那份 FDA 仿單）的段落或行隨機打散，各 5 次，共 70 次，沒有一次被判為有結構。
+    - **規則摘要：** 書籤與目錄都要在正文找得到才算數；目錄只用來佐證正文編號；編號要連號，並有目錄或子節佐證；條文文件只認章、節、條；每個標題都帶位置（第幾個 section、第幾行）；目錄有四成以上對不上正文，或一個標題底下占全文過半時，判為 `none`。
+    - **已知限制（留給驗收確認）：** (1) 「一、二、三」且句尾沒有標點的待辦，仍會被當成標題，因為它和會議紀錄的正常標題長得一樣。(2) 帶 2.1、2.2 子項的待辦清單也會。(3) 篇幅短、內容集中在一節的文件，會因「占全文過半」被判為無結構。(4) 沒有編號又不在目錄或書籤裡的小標抓不到。
+  - **下一步：驗收關卡（不寫程式）。** 規則先凍結，換 10–15 份沒看過的文件，至少三分之一沒有結構，並包含 Heading 樣式的 DOCX、會議紀錄與公文編號；由人看版面標註，不用編號規則產生清單。門檻同上，且無結構文件誤判為有結構的份數要是 0。看過結果又改規則，就要換一批。沒過就停在 PR 1。
+    - **待 Philip 裁決：** 驗收文件由誰提供；驗收通過後，第一版是否只在引用標示章節、先不改切段。
+  - **PR 1 刻意不做：** 排版表格型 DOCX 的抽取（獨立的抽取問題；目前由自我檢查判為無結構）。重啟條件：客戶文件中這類 DOCX 多到影響使用。
   - **Phase 1 — detection only; no chunking change, no re-index.** `detect_headings(path) -> list[Heading] | None` with the cascade above; each layer must fail independently and fall through, and the `D` case must leave behaviour bit-identical. Feed the result **only** into the `A6a` diagnostics panel ("detected N sections, max depth M") so detection accuracy can be validated against real files **without paying the re-index cost**. Two known traps: a detected TOC page must be flagged *not to index* (or it pollutes retrieval with its own entries), and consecutive TOC pages must be merged. Heading depth is derivable from the numbering itself (`5.2.1.1` → 4; `三、` → 1; `51.` → 2); the zh-TW convention (`壹、` → `一、` → `（一）` → `1.` → `（1）`) is a published standard, so the patterns target a spec rather than guesswork. `ExtractionResult.details` is already documented as "free-form so a new format adds signals **without a schema change**" — the landing spot exists.
   - **Phase 2 — boundaries + ancestor path (requires re-index).** Only after Phase 1 shows detection is accurate enough: `chunk_sections` respects heading boundaries, `heading_path` lands in the chunk row, Chroma metadata, and the citation label. Touches `citation_payload`, the UI citation rendering, and eval `expected_evidence` matching — plan those together.
 - **Per-source structure flag (decided 2026-08-22):** record on each source whether a usable structure signal was found, and **which tier produced it** (`outline` / `toc_page` / `numbering` / `none`). It belongs in the `A6a` diagnostics payload (`sources.diagnostics_json`) — the panel already exists and this is exactly the kind of extractor-known fact it was built for. Its job is **index-time gating**: a `none` source must not spend LLM tokens on `Q1-7`'s section summaries. It is *not* needed as a query-time filter — a source with no detected nodes contributes nothing to the section arm automatically.
