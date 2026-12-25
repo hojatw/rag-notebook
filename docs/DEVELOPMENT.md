@@ -334,7 +334,8 @@ reference corpus. Re-derive it if answers differ in shape — the method is:
 ## Logging
 
 ```bash
-tail -f logs/app.log
+tail -f logs/app.log                    # web app (and the inline worker)
+tail -f logs/worker-worker01.log        # standalone worker
 NOTEBOOKLM_LOG_LEVEL=DEBUG .venv/bin/uvicorn app.main:app --reload --port 8000
 ```
 
@@ -345,6 +346,8 @@ NOTEBOOKLM_LOG_LEVEL=INFO
 NOTEBOOKLM_LOG_FILE=logs/app.log
 NOTEBOOKLM_LOG_MAX_BYTES=5242880
 NOTEBOOKLM_LOG_BACKUP_COUNT=5
+NOTEBOOKLM_WORKER_ID=worker01                            # standalone worker only
+NOTEBOOKLM_WORKER_LOG_FILE=logs/worker-{worker_id}.log   # standalone worker only
 NOTEBOOKLM_DATA_DIR=data
 NOTEBOOKLM_SECRET=replace-me-with-a-long-random-string
 NOTEBOOKLM_ALLOW_INSECURE_DEV_SECRET=1  # local-only opt-in when NOTEBOOKLM_SECRET is unset
@@ -365,6 +368,79 @@ The app records startup/shutdown, HTTP requests, login attempts, source
 upload/index/reindex/delete, embedding API calls, Chroma upsert/query, query
 rewriting, retrieval/rerank, chat success/failure, notebook/note CRUD, and
 exceptions with stack traces.
+
+### Log files and workers
+
+Each process writes to the console and to its own rotating UTF-8 file:
+
+| Process | File | Selected by |
+|---|---|---|
+| Web app, including the inline worker | `logs/app.log` | `NOTEBOOKLM_LOG_FILE` |
+| Standalone worker (`python -m app.worker`) | `logs/worker-worker01.log` | `NOTEBOOKLM_WORKER_ID` and `NOTEBOOKLM_WORKER_LOG_FILE` |
+
+The default Compose deployment needs no configuration. To find out why a source
+failed, search the worker's files, rotated ones included:
+
+```bash
+grep -h -A 40 "ingest_failed" logs/worker-*.log*
+```
+
+The line carries `source_id`, `job_id` and `failed_stage`, followed by the
+exception and its full traceback.
+
+**Settings.** A blank value means the default.
+
+| Variable | Accepts | If invalid |
+|---|---|---|
+| `NOTEBOOKLM_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` (any case) | uses `INFO` and logs `log_level_invalid` |
+| `NOTEBOOKLM_LOG_MAX_BYTES` | whole number, 0 or more; 0 turns rotation off | the process does not start |
+| `NOTEBOOKLM_LOG_BACKUP_COUNT` | whole number, 0 or more; 0 turns rotation off | the process does not start |
+| `NOTEBOOKLM_WORKER_ID` | 1–32 ASCII letters, digits, `-` or `_`, starting with a letter or digit | the worker does not start |
+| `NOTEBOOKLM_WORKER_LOG_FILE` | a path containing `{worker_id}`; not the web app's file, and not ending in `.<number>` | the worker does not start |
+
+The worker does not read `NOTEBOOKLM_LOG_FILE` as its own path, because the
+Docker image sets that to `app.log` for every container.
+
+**Retention and disk space.** When a file reaches the size limit it becomes
+`.log.1`, older ones shift up, and the oldest is deleted. The most a process can
+use is `NOTEBOOKLM_LOG_MAX_BYTES × (NOTEBOOKLM_LOG_BACKUP_COUNT + 1)`: about
+30 MB with the defaults, so about 60 MB for the web app plus one worker. With
+rotation off the file grows without limit.
+
+**Ownership.** The container creates the files as UID 1000 with its default umask
+(normally readable by everyone on the host). The directory mounted at `/app/logs`
+must be writable by that UID. The `.lock` files next to worker logs are empty, and
+stay after the worker stops; log collectors can ignore them.
+
+**When the file cannot be opened** (permissions, a missing mount), the worker
+keeps ingesting and logs `worker_log_file_unavailable` to the console, where all
+its other records go too. Read them there, fix the directory, then restart the
+worker:
+
+```bash
+docker compose logs worker
+```
+
+The web app is stricter: it does not start without its log file.
+
+**More than one worker.** Give each worker running at the same time a different,
+fixed `NOTEBOOKLM_WORKER_ID`. Python's rotating files are not safe to share
+between processes. `docker-compose.yml` has a commented `worker02` example. A
+worker locks its file while it runs, so a second one with the same id exits with
+`worker_logging_config_invalid` instead of damaging the log. The lock is released
+when the process ends, even after a crash. It works between containers on the
+same Linux host; on a filesystem without locking the worker logs
+`worker_log_lock_unavailable`, and unique ids are then up to you. Separate log
+files do not make several workers a recommended setup: they also share one Chroma
+store, see `O4` in [`ROADMAP.md`](ROADMAP.md).
+
+**What is kept out of the logs.** Records hold ids, counts and error messages,
+not API keys, source text, prompts or model output. Two places are filtered for
+that: a provider's error message has our key and any text we sent replaced with
+`[redacted]`, and the PDF parser's own `DEBUG` output, which prints the document,
+is suppressed. File names are logged. An exception raised inside a file parser is
+logged with its message as is, and a parser may quote a short value from the file
+there.
 
 ## Verification
 
@@ -468,6 +544,7 @@ app/jobs.py            DB-backed ingest queue (ingest_jobs): enqueue + atomic cl
 app/worker.py          Ingest worker loop (standalone or inline).
 app/worker_health.py   Loopback-only standalone worker liveness server + probe CLI.
 app/llm.py             LLM/embedding HTTP, query rewrite, rerank, grounded answers and tools.
+app/logging_setup.py   Console + rotating-file logging for the web app and the worker.
 app/governance.py      AI usage/safety telemetry normalization + sanitized recorders.
 app/index_migration.py O0 embedding-dimension migration: source classification by
                        vector dimension, the /admin/index flow, and the
@@ -485,7 +562,8 @@ config.example.toml    Tunable-config template.
 
 Runtime-generated, gitignored:
 data/                  SQLite metadata, uploads, and Chroma index.
-logs/app.log           Rotating app log.
+logs/app.log           Rotating web app log.
+logs/worker-<id>.log   Rotating log of each standalone worker.
 ```
 
 ## Changing the embedding dimension
