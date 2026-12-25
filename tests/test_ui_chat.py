@@ -926,6 +926,41 @@ def test_refusal_shows_neither_sources_nor_the_uncited_notice(monkeypatch, tmp_p
         assert "-cite-" not in html
 
 
+@pytest.mark.parametrize("route", ["ask", "ask-stream"])
+@pytest.mark.parametrize(
+    ("answer_text", "heading", "listed"),
+    [
+        ("沒有標示引用的回答", UNCITED_NOTICE, [1, 2]),
+        ("只有不存在的編號 [9]", UNCITED_NOTICE, [1, 2]),
+        ("正常回答 [1]", "引用來源：", [1]),
+        ("[[RAG_ABSTAIN]]", None, []),
+    ],
+    ids=["no_marker", "out_of_range", "valid", "refusal"],
+)
+def test_conversation_export_labels_uncited_excerpts_like_the_page(
+    monkeypatch, tmp_path, route, answer_text, heading, listed
+):
+    """匯出檔離開系統後沒有別的線索，不能把沒引用的段落寫成引用來源。"""
+    db, _live, _page = _ask_and_reload(monkeypatch, tmp_path, route, answer_text, chunk_count=2)
+    exported = _export_conversation(db)
+
+    quoted = [line for line in exported.splitlines() if line.startswith(">")]
+    expected = [f"> [{i}] e.pdf · p{i - 1}" for i in listed]
+    assert quoted == ([f"> {heading}"] + expected if heading else [])
+
+
+def _export_conversation(db):
+    import app.main as main
+
+    with db.connect() as conn:
+        convo = conn.execute("SELECT id, notebook_id FROM conversations").fetchone()
+    client = TestClient(main.app)
+    _login(client)
+    response = client.get(f"/notebooks/{convo['notebook_id']}/chat/{convo['id']}/export")
+    assert response.status_code == 200
+    return response.text
+
+
 def test_message_saved_before_the_state_existed_renders_as_before(monkeypatch, tmp_path):
     """升級前的訊息沒有 cite_state，不能事後替它貼上提示。"""
     db, live, _page = _ask_and_reload(monkeypatch, tmp_path, "ask", "沒有標示引用的回答", chunk_count=2)
@@ -939,6 +974,9 @@ def test_message_saved_before_the_state_existed_renders_as_before(monkeypatch, t
     assert UNCITED_NOTICE not in html
     assert "引用來源</div>" in html
     assert "-cite-2\"" in html
+    exported = _export_conversation(db)
+    assert "> 引用來源：" in exported
+    assert UNCITED_NOTICE not in exported
 
 
 def test_stream_reports_no_dropped_chunks_when_everything_fits(monkeypatch, tmp_path):

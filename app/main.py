@@ -4820,7 +4820,8 @@ def export_conversation(
         else:
             lines += [message["content"], ""]
             if message["citations"]:
-                lines.append("> " + i18n.t("export.citations"))
+                uncited = message["metadata"].get("cite_state") in CITE_UNUSABLE_STATES
+                lines.append("> " + i18n.t("chat.uncited_notice" if uncited else "export.citations"))
                 for c in message["citations"]:
                     lines.append(f"> [{c.get('index')}] {c.get('filename')} · {c.get('location')}")
                 lines.append("")
