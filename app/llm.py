@@ -136,6 +136,11 @@ DIAGNOSTIC_STATUS_SUCCEEDED = "succeeded"
 DIAGNOSTIC_STATUS_FAILED = "failed"
 DIAGNOSTIC_STATUS_INCONCLUSIVE = "inconclusive"
 
+# Key inside `llm_settings.diagnostics_json` holding one chat probe result per
+# connection, keyed by `chat_settings_fingerprint`. Written by
+# `settings.store_llm_diagnostic`, read only through `chat_diagnostic_for`.
+CHAT_DIAGNOSTICS_BY_CONNECTION = "chat_by_connection"
+
 
 class EmptyChatContentError(RuntimeError):
     """A chat response parsed fine but carried no usable ``message.content``.
@@ -1338,6 +1343,29 @@ async def _probe_chat_window(
     }
 
 
+def chat_diagnostic_for(settings: dict[str, Any]) -> dict[str, Any] | None:
+    """The stored probe result for exactly this chat connection, or None.
+
+    The only way runtime code should reach a chat probe result: every reader
+    fails closed on None, so a result measured on another host never applies.
+
+    `diagnostics.chat` is the most recent test of *any* connection. It is checked
+    first because when it matches it is at least as new as the per-connection
+    copy (an older version of the app writes only that one), and because results
+    stored before `chat_by_connection` existed live nowhere else.
+    """
+    diagnostics = settings.get("diagnostics")
+    if not isinstance(diagnostics, dict):
+        return None
+    fingerprint = chat_settings_fingerprint(settings)
+    latest = diagnostics.get("chat")
+    if isinstance(latest, dict) and latest.get("settings_fingerprint") == fingerprint:
+        return latest
+    by_connection = diagnostics.get(CHAT_DIAGNOSTICS_BY_CONNECTION)
+    stored = by_connection.get(fingerprint) if isinstance(by_connection, dict) else None
+    return stored if isinstance(stored, dict) else None
+
+
 def chat_window_budget(settings: dict[str, Any]) -> int:
     """Input tokens a chat prompt may use, as measured. 0 means "unknown".
 
@@ -1346,11 +1374,8 @@ def chat_window_budget(settings: dict[str, Any]) -> int:
     deployment gets 0 so that every guard reading this stays off and behaves
     exactly as it does today.
     """
-    diagnostics = settings.get("diagnostics")
-    chat = diagnostics.get("chat") if isinstance(diagnostics, dict) else None
-    if not isinstance(chat, dict):
-        return 0
-    if chat.get("settings_fingerprint") != chat_settings_fingerprint(settings):
+    chat = chat_diagnostic_for(settings)
+    if chat is None:
         return 0
     capability = (chat.get("capabilities") or {}).get(CHAT_WINDOW_CAPABILITY)
     if not isinstance(capability, dict) or capability.get("bound") != "exact":
@@ -4410,11 +4435,8 @@ def structured_output_shape(settings: dict[str, Any]) -> str:
     """
     if not settings.get("structured_output_enabled"):
         return ""
-    diagnostics = settings.get("diagnostics")
-    chat = diagnostics.get("chat") if isinstance(diagnostics, dict) else None
-    if not isinstance(chat, dict):
-        return ""
-    if chat.get("settings_fingerprint") != chat_settings_fingerprint(settings):
+    chat = chat_diagnostic_for(settings)
+    if chat is None:
         return ""
     capability = (chat.get("capabilities") or {}).get(STRUCTURED_OUTPUT_CAPABILITY)
     if not isinstance(capability, dict) or capability.get("status") != DIAGNOSTIC_STATUS_SUCCEEDED:
@@ -4466,7 +4488,7 @@ def capability_snapshot(settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def chat_sampling_support(settings: dict[str, Any]) -> dict[str, Any]:
-    """What the configured chat model accepts, as measured by the last probe.
+    """What the configured chat model accepts, as measured by its last probe.
 
     There is no standard way to ask a provider which parameters a model supports
     — OpenAI's own SDK still has an open request for it (openai-python#3073), and
@@ -4486,13 +4508,10 @@ def chat_sampling_support(settings: dict[str, Any]) -> dict[str, Any]:
         "max_tokens_field": "max_tokens",
         "reasoning_efforts": (),
     }
-    diagnostics = settings.get("diagnostics")
-    chat = diagnostics.get("chat") if isinstance(diagnostics, dict) else None
-    if not isinstance(chat, dict):
+    chat = chat_diagnostic_for(settings)
+    if chat is None:
         return default_support
-    if chat.get("settings_fingerprint") != chat_settings_fingerprint(settings):
-        return default_support
-    capabilities = chat.get("capabilities") if isinstance(chat, dict) else None
+    capabilities = chat.get("capabilities")
     if not isinstance(capabilities, dict):
         return default_support
 

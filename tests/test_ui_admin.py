@@ -1427,6 +1427,163 @@ def test_an_endpoint_without_structured_output_still_cannot_enable_it(monkeypatc
     assert blocked.status_code == 400
 
 
+def _host_form(form, host):
+    return {**form, "base_url": f"http://{host}/v1"}
+
+
+def _probe_two_hosts(monkeypatch, tmp_path):
+    """同 `_run_real_chat_probe`，但 host-a 與其他主機回報不同的輸入上限（4096／8192）。"""
+    main, db, llm, form = _run_real_chat_probe(
+        monkeypatch, tmp_path, window_tokens=None, structured_shape="guided_json",
+    )
+    accepts_everything = llm._post_json_with_retry
+
+    async def fake_post(url, headers, payload, timeout, **kwargs):
+        tokens = 4096 if "host-a" in url else 8192
+        if llm.CHAT_WINDOW_PROBE_TEXT in payload["messages"][-1]["content"]:
+            message = f"This model's maximum context length is {tokens} tokens."
+            raise httpx.HTTPStatusError(
+                message,
+                request=httpx.Request("POST", url),
+                response=httpx.Response(400, text=message),
+            )
+        return await accepts_everything(url, headers, payload, timeout, **kwargs)
+
+    monkeypatch.setattr(llm, "_post_json_with_retry", fake_post)
+    return main, db, llm, _host_form(form, "host-a"), _host_form(form, "host-b")
+
+
+def _test_chat(client, form):
+    """按「測試聊天模型」，回傳換上的卡片。"""
+    response = client.post("/settings/test-chat", data=form, headers={"HX-Request": "true"})
+    assert response.status_code == 200
+    return response.text
+
+
+def _save_settings(client, form):
+    response = client.post("/settings", data=form)
+    assert response.status_code == 200
+    return response.text
+
+
+JUST_TESTED = "剛測試的連線（尚未儲存）"
+ACTIVE = "使用中的連線（已儲存）"
+UNTESTED = "這條連線尚未測試"
+
+
+def test_switching_back_to_a_tested_host_keeps_its_capabilities(monkeypatch, tmp_path):
+    main, db, llm, host_a, host_b = _probe_two_hosts(monkeypatch, tmp_path)
+    with TestClient(main.app) as client:
+        _login(client)
+        for form in (host_a, host_b):
+            _test_chat(client, form)
+            _save_settings(client, form)
+        assert llm.chat_window_budget(_stored_llm_settings(db)) == 8192
+
+        # 切回 A，不重測；限定 JSON 的儲存檢查也要認得 A 先前的結果。
+        page = _save_settings(client, {**host_a, "structured_output_enabled": "1"})
+        assert UNTESTED not in page
+
+    stored = _stored_llm_settings(db)
+    assert llm.chat_window_budget(stored) == 4096
+    assert llm.structured_output_shape(stored) == "guided_json"
+
+
+def test_testing_an_unsaved_host_leaves_the_active_connection_alone(monkeypatch, tmp_path):
+    main, db, llm, host_a, host_b = _probe_two_hosts(monkeypatch, tmp_path)
+    with TestClient(main.app) as client:
+        _login(client)
+        _test_chat(client, host_a)
+        _save_settings(client, host_a)
+        card = _test_chat(client, host_b)
+        assert llm.chat_window_budget(_stored_llm_settings(db)) == 4096
+
+        # 剛測的 B 與使用中的 A 分成兩段，各自標明。
+        assert card.index(JUST_TESTED) < card.index(ACTIVE)
+        assert "http://host-a/v1" in card
+        assert UNTESTED not in card
+
+        # 重新整理後表單回到 A，卡片也只談 A。
+        page = client.get("/settings").text
+        assert ACTIVE in page
+        assert JUST_TESTED not in page
+        assert UNTESTED not in page
+
+        # 測的就是使用中的連線時，不重複列兩段。
+        same = _test_chat(client, host_a)
+        assert ACTIVE in same
+        assert JUST_TESTED not in same
+
+
+def test_a_saved_but_untested_connection_is_labelled_as_untested(monkeypatch, tmp_path):
+    main, _db, _llm, host_a, host_b = _probe_two_hosts(monkeypatch, tmp_path)
+    with TestClient(main.app) as client:
+        _login(client)
+        _test_chat(client, host_a)
+        _save_settings(client, host_a)
+        assert UNTESTED in _save_settings(client, host_b)
+        card = _test_chat(client, {**host_b, "chat_model": "other"})
+    assert JUST_TESTED in card
+    assert UNTESTED in card
+
+
+def test_the_active_connection_card_still_matches_when_an_api_key_is_stored(monkeypatch, tmp_path):
+    """顯示用的設定把 API key 清空，拿它算指紋會永遠對不上。"""
+    main, _db, _llm, host_a, _host_b = _probe_two_hosts(monkeypatch, tmp_path)
+    host_a = {**host_a, "api_key": "sk-test-value"}
+    with TestClient(main.app) as client:
+        _login(client)
+        _test_chat(client, host_a)
+        _save_settings(client, host_a)
+        page = client.get("/settings").text
+    assert ACTIVE in page
+    assert UNTESTED not in page
+    assert "sk-test-value" not in page
+
+
+def test_a_result_stored_by_the_previous_version_is_read_and_carried_over(monkeypatch, tmp_path):
+    main, db, llm, host_a, host_b = _probe_two_hosts(monkeypatch, tmp_path)
+    with TestClient(main.app) as client:
+        _login(client)
+        _test_chat(client, host_a)
+        _save_settings(client, host_a)
+        # 還原成舊版存下的樣子：只有單一格。
+        with db.connect() as conn:
+            row = conn.execute("SELECT diagnostics_json FROM llm_settings WHERE id = 1").fetchone()
+            legacy = {"chat": json.loads(row["diagnostics_json"])["chat"]}
+            conn.execute("UPDATE llm_settings SET diagnostics_json = ? WHERE id = 1", (json.dumps(legacy),))
+        assert llm.chat_window_budget(_stored_llm_settings(db)) == 4096
+        assert UNTESTED not in client.get("/settings").text
+
+        # 升級後第一次測別台，也不能弄丟舊的那一份。
+        _test_chat(client, host_b)
+    stored = _stored_llm_settings(db)
+    assert llm.chat_window_budget(stored) == 4096
+    # 單一格仍寫入最近一次測試，退回舊版時讀得到。
+    assert stored["diagnostics"]["chat"]["settings_fingerprint"] == llm.chat_settings_fingerprint(
+        {**stored, **host_b}
+    )
+
+
+def test_only_recent_connections_are_kept_but_the_active_one_is_never_dropped(monkeypatch, tmp_path):
+    main, db, llm, host_a, _host_b = _probe_two_hosts(monkeypatch, tmp_path)
+    others = [_host_form(host_a, f"other-{n}") for n in range(6)]
+    with TestClient(main.app) as client:
+        _login(client)
+        _test_chat(client, host_a)
+        _save_settings(client, host_a)
+        for form in others:
+            _test_chat(client, form)
+
+    stored = _stored_llm_settings(db)
+    kept = [
+        form["base_url"] for form in (host_a, *others)
+        if llm.chat_window_budget({**stored, **form}) > 0
+    ]
+    # A 最早測、照順序該先淘汰，但它使用中；所以淘汰的是 other-0 與 other-1。
+    assert kept == [form["base_url"] for form in (host_a, *others[2:])]
+
+
 def _seed_eval_notebook(db):
     """Minimal notebook + indexed source + eval set owned by admin. Returns ids."""
     db.init_db()  # schema + default admin, since we seed before any request runs the lifespan
