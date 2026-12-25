@@ -236,9 +236,9 @@ def test_cancelling_extraction_kills_the_child(fresh_modules, tmp_path, monkeypa
 
 def test_crashing_child_fails_the_source_with_crash_reason(fresh_modules, local_embed, tmp_path, monkeypatch):
     db, ingest = fresh_modules.db, fresh_modules.ingest
-    monkeypatch.setattr(
-        ingest, "_extract_child_argv", lambda *a: [sys.executable, "-c", "import os; os.abort()"]
-    )
+    # SIGKILL, not os.abort(): macOS shows a crash dialog for every abort.
+    die = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
+    monkeypatch.setattr(ingest, "_extract_child_argv", lambda *a: [sys.executable, "-c", die])
     source_id = _insert_source(db, _write_fixture("txt", tmp_path))
 
     asyncio.run(ingest.process_source(source_id))
