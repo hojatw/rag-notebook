@@ -39,7 +39,7 @@
       {% if notebook.description %}
         <p class="notebook-desc muted">{{ notebook.description }}</p>
       {% endif %}
-      <small class="muted notebook-time">更新於 {{ notebook.updated_at[:10] }}</small>
+      <small class="muted notebook-time">更新於 {{ local_time(notebook.updated_at, 'date') }}</small>
     </a>
   {% else %}
     <div class="empty notebook-empty">

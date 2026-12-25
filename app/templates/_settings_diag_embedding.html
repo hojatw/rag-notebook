@@ -29,7 +29,7 @@
             {{ t('settings.embedding_window_unprobed', tokens=embedding_token_budget) }}
           {%- endif -%}
         </dd></div>
-        <div><dt>{{ t('settings.tested_at') }}</dt><dd>{{ embedding_diag.tested_at or '—' }}</dd></div>
+        <div><dt>{{ t('settings.tested_at') }}</dt><dd>{{ local_time(embedding_diag.tested_at) }}</dd></div>
         {% if embedding_diag.error_class %}<div><dt>{{ t('settings.error_class') }}</dt><dd>{{ embedding_diag.error_class }}</dd></div>{% endif %}
       </dl>
       {% if embedding_diag.index_readable is defined and not embedding_diag.index_readable %}

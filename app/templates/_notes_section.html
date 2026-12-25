@@ -58,7 +58,7 @@
                  indistinguishable in the collapsed list — which read as
                  "saving gave me the old content". Minutes are enough to tell
                  them apart; the full stamp is on hover. #}
-              <small class="muted note-summary-date" title="{{ note.created_at }}">{{ note.created_at[5:16] }}</small>
+              <small class="muted note-summary-date">{{ local_time(note.created_at, 'minute') }}</small>
             </summary>
             <div class="note-body">
               {# Read view #}

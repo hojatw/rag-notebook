@@ -4,7 +4,7 @@
   <header class="settings-head">
     <p class="eyebrow">評測執行</p>
     <h1>{{ run.eval_set_name }}</h1>
-    <p class="muted">{{ run.notebook_title }} · 建立於 {{ run.created_at }}</p>
+    <p class="muted">{{ run.notebook_title }} · 建立於 {{ local_time(run.created_at) }}</p>
   </header>
 
   {% include "_eval_run_status.html" %}

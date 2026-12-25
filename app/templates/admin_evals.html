@@ -67,7 +67,7 @@
                 <td data-label="{{ t('common.name') }}">{{ item.name }}</td>
                 <td data-label="{{ t('eval.col_notebook') }}">{{ item.notebook_emoji or "📓" }} {{ item.notebook_title }} · {{ item.target_username }}</td>
                 <td data-label="{{ t('eval.col_count') }}">{{ item.approved_count }} / {{ item.item_count }} {{ t('eval.approved_suffix') }}</td>
-                <td data-label="{{ t('common.created_at') }}">{{ item.created_at }}</td>
+                <td data-label="{{ t('common.created_at') }}">{{ local_time(item.created_at) }}</td>
                 <td data-label="{{ t('common.actions') }}" class="action-cell">
                   <a class="ghost small" href="/admin/evals/sets/{{ item.id }}">{{ t('common.open') }}</a>
                   <form method="post" action="/admin/evals/sets/{{ item.id }}/delete" data-confirm="{{ t('eval.delete_set_confirm') }}">

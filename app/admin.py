@@ -8,7 +8,6 @@ unchanged.
 
 import json
 import logging
-from datetime import datetime
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
@@ -19,7 +18,7 @@ from . import feedback as feedback_lib
 from . import i18n, index_migration
 from .config import config
 from .db import connect, loads
-from .main import record_audit_event, render, require_admin
+from .main import parse_utc, record_audit_event, render, require_admin
 from .retrieval import VECTOR_FAILURE_ALERT_THRESHOLD, vector_health
 from .security import hash_password
 from .vector_store import clear_all_vectors, sync_from_sqlite
@@ -191,16 +190,6 @@ def admin_index(
     )
 
 
-def _format_epoch(value: Any) -> str:
-    """Epoch seconds -> a readable server-local timestamp, or "" when unset."""
-    if not value:
-        return ""
-    try:
-        return datetime.fromtimestamp(float(value)).strftime("%Y-%m-%d %H:%M:%S")
-    except (OverflowError, OSError, ValueError):
-        return ""
-
-
 def _vector_health_view() -> dict[str, Any]:
     """O3: the vector path's health, shaped for the index page.
 
@@ -218,8 +207,8 @@ def _vector_health_view() -> dict[str, Any]:
         "consecutive_failures": failures,
         "degraded": failures > 0,
         "alerting": failures >= VECTOR_FAILURE_ALERT_THRESHOLD,
-        "last_success_at": _format_epoch(health.get("last_success_at")),
-        "last_failure_at": _format_epoch(health.get("last_failure_at")),
+        "last_success_at": health.get("last_success_at"),
+        "last_failure_at": health.get("last_failure_at"),
         "served_any": bool(health.get("last_success_at") or health.get("last_failure_at")),
     }
 
@@ -348,6 +337,7 @@ def admin_feedback(
     reason: str = "",
     notebook_id: int = 0,
     since: str = "",
+    since_utc: str = "",
     limit: int = 0,
 ):
     """E3a: review answer feedback from every user.
@@ -359,6 +349,9 @@ def admin_feedback(
     rating = rating.strip()
     reason = reason.strip()
     since = since.strip()[:10]
+    # U18: the table shows the viewer's dates, so the filter starts at the
+    # viewer's midnight. app.js sends that instant; without it, compare in UTC.
+    since_instant = parse_utc(since_utc.strip()) if since else None
     limit = limit or config.feedback.admin_page_limit
     limit = max(1, min(int(limit), config.feedback.admin_page_limit_max))
     with connect() as conn:
@@ -367,7 +360,7 @@ def admin_feedback(
             rating=rating,
             reason=reason,
             notebook_id=notebook_id or None,
-            since=since,
+            since=since_instant.strftime("%Y-%m-%d %H:%M:%S") if since_instant else since,
             limit=limit,
         )
         counts = feedback_lib.admin_counts(conn)

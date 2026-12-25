@@ -17,7 +17,7 @@
         <div><dt>{{ t('settings.provider') }}</dt><dd>{{ chat_diag.provider or '—' }}</dd></div>
         <div><dt>{{ t('settings.model') }}</dt><dd>{{ chat_diag.model or '—' }}</dd></div>
         <div><dt>{{ t('settings.latency') }}</dt><dd>{{ chat_diag.latency_ms }} ms</dd></div>
-        <div><dt>{{ t('settings.tested_at') }}</dt><dd>{{ chat_diag.tested_at or '—' }}</dd></div>
+        <div><dt>{{ t('settings.tested_at') }}</dt><dd>{{ local_time(chat_diag.tested_at) }}</dd></div>
         {% if chat_diag.error_class %}<div><dt>{{ t('settings.error_class') }}</dt><dd>{{ chat_diag.error_class }}</dd></div>{% endif %}
       </dl>
       {% set caps = chat_diag.capabilities or {} %}
