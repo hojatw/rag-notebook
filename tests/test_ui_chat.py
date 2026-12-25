@@ -836,6 +836,149 @@ def test_citations_never_list_chunks_dropped_for_the_context_window(monkeypatch,
     assert [c["index"] for c in citations] == expected
 
 
+# --- 沒有可用引用的回答（Q0-7 第 3 步） ---------------------------------------
+# 只替換 provider 的回覆與 retrieve()；解析、引用狀態、存檔、讀回、範本都是真的。
+
+UNCITED_NOTICE = "回答沒有標示引用，以下是檢索到的段落，請自行核對"
+
+
+def _ask_and_reload(monkeypatch, tmp_path, route, answer_text, **fixture_kwargs):
+    """問一題，回傳 (db, 問答當下的回應 HTML, 重新整理後的頁面 HTML)。"""
+    main, db = _stream_fixture(monkeypatch, tmp_path, deltas=[answer_text], **fixture_kwargs)
+
+    async def fake_completion(settings, user_prompt, system_prompt, *args, **kwargs):
+        return answer_text
+
+    monkeypatch.setitem(main.generate_answer_stream.__globals__, "chat_completion", fake_completion)
+    body = _post_stream(main, db, route=route)
+    live = _sse_events(body)[-1][1]["html"] if route == "ask-stream" else body
+    with db.connect() as conn:
+        convo = conn.execute("SELECT id, notebook_id FROM conversations ORDER BY id DESC LIMIT 1").fetchone()
+    return db, live, _open_conversation(main, convo)
+
+
+def _open_conversation(main, convo):
+    # 不進 `with`：重跑 lifespan 會同步向量，而測試種的來源沒有向量。
+    client = TestClient(main.app)
+    _login(client)
+    page = client.get(f"/notebooks/{convo['notebook_id']}?conversation_id={convo['id']}")
+    assert page.status_code == 200
+    return page.text
+
+
+@pytest.mark.parametrize("route", ["ask", "ask-stream"])
+@pytest.mark.parametrize(
+    ("answer_text", "state", "listed"),
+    [
+        ("沒有標示引用的回答", "none", [1, 2, 3]),
+        ("只有不存在的編號 [9]", "out_of_range", [1, 2, 3]),
+        ("寫成 [1, 2] 與【1】目前不算引用", "none", [1, 2, 3]),
+        ("正常回答 [1]", "valid", [1]),
+        ("一個對、一個錯 [2] [9]", "valid", [2]),
+    ],
+    ids=["no_marker", "out_of_range", "other_format", "valid", "valid_and_out_of_range"],
+)
+def test_answer_without_a_usable_citation_says_so(monkeypatch, tmp_path, route, answer_text, state, listed):
+    db, live, reloaded = _ask_and_reload(monkeypatch, tmp_path, route, answer_text, chunk_count=3)
+
+    answer, citations, metadata = _last_assistant(db)
+    assert answer == answer_text
+    assert metadata["cite_state"] == state
+    assert [c["index"] for c in citations] == listed
+    for html in (live, reloaded):
+        assert html.count(UNCITED_NOTICE) == (0 if state == "valid" else 1)
+        assert ("引用來源</div>" in html) == (state == "valid")
+        for index in listed:
+            assert f"-cite-{index}\"" in html
+        if state != "valid":
+            # 回答正下方、來源清單上方，而且不在任何 <details> 裡（不可收合）。
+            before = html[: html.index(UNCITED_NOTICE)]
+            assert before.index(answer_text) < len(before) < html.index("-cite-1\"")
+            assert before.count("<details") == before.count("</details>")
+
+
+@pytest.mark.parametrize("route", ["ask", "ask-stream"])
+def test_citing_only_a_dropped_chunk_counts_as_no_usable_citation(monkeypatch, tmp_path, route):
+    """第 8 段檢索到了但沒有送進 prompt：編號不算數，提示下方也不能列出它。"""
+    db, live, _page = _ask_and_reload(
+        monkeypatch, tmp_path, route, "依據 [8]", window_tokens=2000, chunk_count=8,
+    )
+
+    _answer, citations, metadata = _last_assistant(db)
+    kept = 8 - metadata["dropped_chunks"]
+    assert 0 < kept < 8
+    assert metadata["cite_state"] == "out_of_range"
+    assert [c["index"] for c in citations] == list(range(1, kept + 1))
+    assert UNCITED_NOTICE in live
+    assert "-cite-8\"" not in live
+
+
+@pytest.mark.parametrize("route", ["ask", "ask-stream"])
+def test_refusal_shows_neither_sources_nor_the_uncited_notice(monkeypatch, tmp_path, route):
+    db, live, reloaded = _ask_and_reload(monkeypatch, tmp_path, route, "[[RAG_ABSTAIN]]", chunk_count=3)
+
+    _answer, citations, metadata = _last_assistant(db)
+    assert metadata["outcome"] == "abstained"
+    assert citations == []
+    assert "cite_state" not in metadata
+    for html in (live, reloaded):
+        assert UNCITED_NOTICE not in html
+        assert "-cite-" not in html
+
+
+@pytest.mark.parametrize("route", ["ask", "ask-stream"])
+@pytest.mark.parametrize(
+    ("answer_text", "heading", "listed"),
+    [
+        ("沒有標示引用的回答", UNCITED_NOTICE, [1, 2]),
+        ("只有不存在的編號 [9]", UNCITED_NOTICE, [1, 2]),
+        ("正常回答 [1]", "引用來源：", [1]),
+        ("[[RAG_ABSTAIN]]", None, []),
+    ],
+    ids=["no_marker", "out_of_range", "valid", "refusal"],
+)
+def test_conversation_export_labels_uncited_excerpts_like_the_page(
+    monkeypatch, tmp_path, route, answer_text, heading, listed
+):
+    """匯出檔離開系統後沒有別的線索，不能把沒引用的段落寫成引用來源。"""
+    db, _live, _page = _ask_and_reload(monkeypatch, tmp_path, route, answer_text, chunk_count=2)
+    exported = _export_conversation(db)
+
+    quoted = [line for line in exported.splitlines() if line.startswith(">")]
+    expected = [f"> [{i}] e.pdf · p{i - 1}" for i in listed]
+    assert quoted == ([f"> {heading}"] + expected if heading else [])
+
+
+def _export_conversation(db):
+    import app.main as main
+
+    with db.connect() as conn:
+        convo = conn.execute("SELECT id, notebook_id FROM conversations").fetchone()
+    client = TestClient(main.app)
+    _login(client)
+    response = client.get(f"/notebooks/{convo['notebook_id']}/chat/{convo['id']}/export")
+    assert response.status_code == 200
+    return response.text
+
+
+def test_message_saved_before_the_state_existed_renders_as_before(monkeypatch, tmp_path):
+    """升級前的訊息沒有 cite_state，不能事後替它貼上提示。"""
+    db, live, _page = _ask_and_reload(monkeypatch, tmp_path, "ask", "沒有標示引用的回答", chunk_count=2)
+    assert UNCITED_NOTICE in live
+    with db.connect() as conn:
+        conn.execute("UPDATE messages SET metadata_json = json_remove(metadata_json, '$.cite_state')")
+        convo = conn.execute("SELECT id, notebook_id FROM conversations").fetchone()
+    import app.main as main
+
+    html = _open_conversation(main, convo)
+    assert UNCITED_NOTICE not in html
+    assert "引用來源</div>" in html
+    assert "-cite-2\"" in html
+    exported = _export_conversation(db)
+    assert "> 引用來源：" in exported
+    assert UNCITED_NOTICE not in exported
+
+
 def test_stream_reports_no_dropped_chunks_when_everything_fits(monkeypatch, tmp_path):
     main, db = _stream_fixture(
         monkeypatch, tmp_path, deltas=["回答 [1]"], window_tokens=1_000_000, chunk_count=2,

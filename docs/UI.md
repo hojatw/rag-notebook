@@ -225,6 +225,10 @@ expansions/answer note 均由真正的 `<label>` 包住。Hint delete 必須是�
 
 行內微提示(非訊息列)用 `<p class="hint muted small">`。
 
+**回答沒有可用引用的提示** **[標準]**:用 `.warn.uncited-notice`,取代來源區的「引用來源」標題,放在回答正下方、
+來源清單上方,**不放進 `<details>`,也不提供關閉**。只有 `metadata.cite_state` 是 `none` 或 `out_of_range` 時出現;
+拒答與沒有這個欄位的舊訊息不顯示。文字在 `chat.uncited_notice`,匯出對話的 Markdown 也用同一句。
+
 ### 3.11 Image sources and image-search results **[待建立]**
 
 圖片來源沿用 notebook workspace 的既有三欄模型,不要新增獨立圖片庫頁面。第一版 image search

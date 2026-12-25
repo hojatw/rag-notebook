@@ -248,7 +248,7 @@ the baseline and never fall back to the notebook's live configuration.
 
 ### 8. Citation filtering & UI
 
-[`ask`](../app/main.py) parses `[N]` markers out of the answer with `re.finditer(r"\[(\d+)\]", answer)` and only persists citations the model actually referenced — same behaviour as NotebookLM. Falls back to all retrieved chunks if the answer contains no markers (defensive: lets the user still see what was retrieved).
+`_answer_citations` ([`app/main.py`](../app/main.py)) parses `[N]` markers out of the answer and only persists citations the model actually referenced — same behaviour as NotebookLM. If no marker points at an excerpt the prompt held (none at all, or only numbers like `[9]` with 6 excerpts), it persists every prompted excerpt so the reader can still check, and records `cite_state` so the page labels them as retrieved, not cited. Chunks dropped to fit the window are never listed.
 
 [`citation_payload`](../app/retrieval.py) serialises each chunk with `score / vector_score / keyword_score / rerank_score` so the per-message debug pane (`📊 N chunks · retrieved Xms · generated Yms · top score Z`) can show the table.
 

@@ -27,7 +27,7 @@ from typing import Any
 import httpx
 
 from . import llm
-from .governance import CITATION_MARKER_RE
+from .governance import CITE_OUT_OF_RANGE, CITE_VALID, citation_state
 
 logger = logging.getLogger(__name__)
 
@@ -266,10 +266,10 @@ def judge_rerank(content: str, target: int) -> tuple[str, int]:
 def judge_citation(result: llm.AnswerResult, excerpt_count: int) -> str:
     if result.abstained:
         return FALSE_ABSTAIN
-    cited = {int(match.group(1)) for match in CITATION_MARKER_RE.finditer(result.text)}
-    if any(1 <= index <= excerpt_count for index in cited):
+    state = citation_state(result.text, excerpt_count)
+    if state == CITE_VALID:
         return PASSED
-    if cited:
+    if state == CITE_OUT_OF_RANGE:
         return CITATION_OUT_OF_RANGE
     return CITATION_FORMAT if _OTHER_CITATION_RE.search(result.text) else NO_CITATION
 

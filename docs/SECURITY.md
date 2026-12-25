@@ -111,6 +111,15 @@ treated as abstention. Two invariants hold in every configuration:
   message, its citations, and `metadata.outcome` come from a final
   `parse_answer_result` over the whole text, never from what was streamed.
 
+**An answer without a usable citation is labelled, not refused** (`QUALITY.md` `Q0-7`,
+2026-12-25). `governance.citation_state` classifies the final text against the excerpts
+the prompt actually held: `valid`, `none` (no `[N]`), or `out_of_range` (only numbers the
+prompt never had). For the last two the page lists the prompted excerpts under a fixed
+notice that they were retrieved, not cited; the conversation export uses the same
+sentence. Both paths store the code as
+`metadata.cite_state`; a refusal stores none and lists no sources. The code is a format
+check: `valid` does not mean the cited excerpt supports the claim.
+
 What `runtime.answer_stream_gate_chars` changes is only **what the user's screen
 saw in the meantime**:
 
@@ -418,7 +427,8 @@ exfiltration URL *is* the data it carries). The schema contracts are in `SCHEMA.
     header a document forged inside an excerpt. The count is taken after the window
     fit, so an excerpt dropped to fit the window counts as absent. An answer that
     quotes a document's own reference list (`[12] Smith 2020`) matches too. The
-    answer is not changed: the citation list already ignores such a marker.
+    answer text is not changed and the marker never becomes a source. When the answer
+    has no valid marker besides it, the page says so (see `cite_state` below).
 
   Events carry the call's context ids. A chat answer is linked by
   `conversation_id`, not `message_id`, because the scan runs before the message is

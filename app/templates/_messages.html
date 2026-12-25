@@ -53,7 +53,13 @@
 
       {% if message.citations %}
         <div class="citations">
-          <div class="citation-title">引用來源</div>
+          {# Not inside a <details>: the notice must stay visible. Messages saved
+             before `cite_state` existed have none and keep the plain title. #}
+          {% if message.metadata.cite_state in cite_unusable_states %}
+            <p class="warn uncited-notice">{{ t('chat.uncited_notice') }}</p>
+          {% else %}
+            <div class="citation-title">引用來源</div>
+          {% endif %}
           {% for citation in message.citations %}
             <details id="msg-{{ message.id }}-cite-{{ citation.index }}">
               <summary>[{{ citation.index }}] {{ citation.filename }} · {{ citation.location }}</summary>
