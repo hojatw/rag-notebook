@@ -179,6 +179,12 @@ class MaxTokensConfig:
     settings_stream_probe: int = 128
     settings_image_probe: int = 128
     settings_structured_probe: int = 128   # replies with a tiny JSON array
+    # Behaviour check (app/conformance.py). Keep these equal to the live caps they
+    # stand for (query_rewrite / rerank / answer_stream): a different cap would
+    # truncate replies the live call does not, or hide truncation it does.
+    conformance_rewrite: int = 512
+    conformance_rerank: int = 768
+    conformance_answer: int = 2048
     query_rewrite: int = 512             # JSON array, 1-4 short queries
     followups: int = 512                 # JSON, 3 short questions
     source_summary: int = 512            # 2-4 sentence per-source summary

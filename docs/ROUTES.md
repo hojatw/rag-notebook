@@ -111,6 +111,9 @@ GET  /admin/audit                                         admin audit trail with
 GET  /settings                                            admin LLM settings (admin only)
 POST /settings                                            save LLM settings (API key is encrypted on write)
 POST /settings/test-chat                                  test chat model + capability probes without saving raw prompts/outputs
+POST /settings/check-behavior                             run the 12-question behaviour check on the saved chat connection (Q0-7;
+                                                          takes no form values; audited; stores counts and codes only). An HX-Request
+                                                          gets just the #chat-conformance card
 POST /settings/test-embedding                             test embedding model + dimension without saving raw prompts/outputs
 GET  /settings?tab=ingest                                 open the 檔案處理 tab (also chat / embedding)
 POST /settings/ingest                                     save the admin override for [jobs].extract_timeout_s (30s–90% of visibility timeout; audited)

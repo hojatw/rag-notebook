@@ -2874,7 +2874,23 @@ legend {
   gap: var(--sp-3);
 }
 
+/* Q0-7 behaviour check: the reminder next to "saved", and per-check reasons. */
+.conformance-reminder > div { flex: 1; min-width: 0; }
+/* The reminder's button scrolls here; keep the title clear of the sticky header. */
+#chat-conformance { scroll-margin-top: 88px; }
+.conformance-run { flex: none; white-space: nowrap; }
+.conformance-reminder p { margin: 0; }
+/* htmx only fades indicators, which would leave a blank gap in both places. */
+.conformance-loading { display: none; }
+.conformance-loading.htmx-request { display: block; }
+
+.diagnostic-capabilities li > div { min-width: 0; }
+.diagnostic-capabilities .status { flex: none; }
+
 @media (max-width: 640px) {
+  .conformance-reminder { flex-wrap: wrap; }
+  .conformance-reminder > button { width: 100%; }
+
   .diagnostic-action-head {
     align-items: stretch;
     flex-direction: column;

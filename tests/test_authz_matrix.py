@@ -150,6 +150,7 @@ ROUTES: dict[str, str] = {
     # --- 管理員：app/settings.py ---------------------------------------------
     "GET /settings": ADMIN,
     "POST /settings": ADMIN,
+    "POST /settings/check-behavior": ADMIN,
     "POST /settings/test-chat": ADMIN,
     "POST /settings/test-embedding": ADMIN,
     "POST /settings/ingest": ADMIN,

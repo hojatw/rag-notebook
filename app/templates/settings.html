@@ -9,6 +9,24 @@
     <p class="muted" x-show="tab !== 'ingest'">所有使用者共用。聊天模型與 embedding 模型各自獨立設定連線；API key 儲存後即遮罩，不會再回傳到瀏覽器。</p>
   </header>
   {% if saved %}<div class="notice">設定已儲存。</div>{% endif %}
+  {# Always present: a finished check empties it out of band. #}
+  <div id="conformance-reminder">
+    {% if conformance_reminder %}
+    <div class="warn conformance-reminder">
+      <div>
+        <strong>{{ t('conformance.unchecked' if conformance.state == 'unchecked' else 'conformance.stale') }}</strong>
+        <p class="htmx-indicator conformance-loading">{{ t('conformance.running') }}</p>
+      </div>
+      {# show: brings the result card, further down the page, into view. #}
+      <button type="button" class="secondary conformance-run"
+              hx-post="/settings/check-behavior"
+              hx-target="#chat-conformance"
+              hx-swap="outerHTML show:#chat-conformance:top"
+              hx-disabled-elt=".conformance-run"
+              hx-indicator=".conformance-loading">{{ t('conformance.run') }}</button>
+    </div>
+    {% endif %}
+  </div>
 
   {# The tab nav sits outside both forms: the LLM settings and the ingest
      settings are separate forms (HTML forms cannot nest), so saving one never
@@ -123,6 +141,7 @@
       </label>
 
       {% include "_settings_diag_chat.html" %}
+      {% include "_settings_conformance.html" %}
     </section>
 
     {# ===== Embedding model card ===== #}

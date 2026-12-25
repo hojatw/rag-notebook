@@ -1,0 +1,76 @@
+{# Behaviour check card (Q0-7). Rendered inline by settings.html and swapped on
+   its own by /settings/check-behavior. Separate from _settings_diag_chat.html so
+   a connection test neither redraws it nor interrupts a running check.
+
+   Always about the saved connection. Counts only: three questions per behaviour
+   cannot support the word "passed". #}
+{% macro count_class(item) -%}
+  {{- 'indexed' if item.passed == item.total else 'failed' if item.passed == 0 and item.inconclusive < item.total else 'uploaded' -}}
+{%- endmacro %}
+<article id="chat-conformance" class="card card--flat diagnostic-card">
+  <div class="diagnostic-action-head">
+    <div>
+      <h3>{{ t('conformance.title') }}</h3>
+      <p class="muted">{{ t('conformance.hint') }}</p>
+    </div>
+    {# hx-params=none: this sits inside the settings form, whose unsaved values
+       (API key included) have nothing to do with a check of the saved row. #}
+    <button type="button" class="secondary conformance-run"
+            {% if not conformance.configured %}disabled{% endif %}
+            hx-post="/settings/check-behavior"
+            hx-params="none"
+            hx-target="#chat-conformance"
+            hx-swap="outerHTML"
+            hx-disabled-elt=".conformance-run"
+            hx-indicator=".conformance-loading">{{ t('conformance.run') }}</button>
+  </div>
+  <p class="hint htmx-indicator conformance-loading" role="status">{{ t('conformance.running') }}</p>
+  {% if conformance_ran == 'judged' %}<div class="notice">{{ t('conformance.done') }}</div>
+  {% elif conformance_ran == 'no_verdict' and not (conformance.result and conformance.result.last_attempt) %}<div class="warn">{{ t('conformance.no_verdict') }}</div>{% endif %}
+
+  {% set result = conformance.result %}
+  {% if not conformance.configured %}
+  <p class="muted">{{ t('conformance.no_model') }}</p>
+  {% elif conformance.state == 'unchecked' %}
+  <p><strong>{{ t('conformance.unchecked') }}</strong></p>
+  <p class="muted">{{ t('conformance.unchecked_hint') }}</p>
+  {% elif conformance.state != 'current' %}
+  <p><strong>{{ t('conformance.stale') }}</strong></p>
+  <p class="muted">{{ (t('conformance.' ~ conformance.state)|e).format(time=local_time(result.checked_at)) }}</p>
+  {% else %}
+  {% if result.last_attempt %}
+  {% set attempt = result.last_attempt %}
+  {# The host did reply in these two cases, just not with anything to judge. #}
+  {% set replied = attempt.error_class in ('HTTPStatusError', 'EmptyChatContentError') %}
+  <div class="warn"><span>{{ (t('conformance.last_attempt_unusable' if replied else 'conformance.last_attempt')|e).format(time=local_time(attempt.checked_at)) }}{% if attempt.error_class %} ({{ attempt.error_class }}){% endif %}</span></div>
+  {% endif %}
+  <dl class="diagnostic-list">
+    <div><dt>{{ t('settings.base_url') }}</dt><dd>{{ settings.base_url or '—' }}</dd></div>
+    <div><dt>{{ t('settings.model') }}</dt><dd>{{ result.model or '—' }}</dd></div>
+    <div><dt>{{ t('conformance.checked_at') }}</dt><dd>{{ local_time(result.checked_at) }}</dd></div>
+    <div><dt>{{ t('conformance.usage') }}</dt><dd>{{ t('conformance.usage_value', calls=result.calls, input='{:,}'.format(result.prompt_tokens), output='{:,}'.format(result.completion_tokens)) }}{% if result.tokens_estimated %}{{ t('conformance.usage_estimated') }}{% endif %}</dd></div>
+  </dl>
+  <ul class="diagnostic-capabilities">
+    {% for name in conformance.checks %}
+    {% set item = result.checks[name] %}
+    <li>
+      <div>
+        <span>{{ t('conformance.check.' ~ name) }}</span>
+        {% for code, count in item.codes.items() %}
+        <br><small class="muted">{{ t('conformance.code.' ~ code, count=count) }}</small>
+        {% endfor %}
+      </div>
+      <span class="status {{ count_class(item) }}">
+        {%- if item.inconclusive == item.total -%}
+          {{ t('conformance.count_inconclusive', count=item.inconclusive) }}
+        {%- else -%}
+          {{ t('conformance.count', total=item.total, passed=item.passed) }}
+        {%- endif -%}
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <p class="muted">{{ t('conformance.scope_note') }}</p>
+</article>
+{% if clear_conformance_reminder %}<div id="conformance-reminder" hx-swap-oob="true"></div>{% endif %}
