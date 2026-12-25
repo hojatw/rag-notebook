@@ -103,6 +103,8 @@
              headings=structure.headings,
              levels=structure.levels) }}
           {%- if structure.toc_pages %} · {{ t('diag.structure_toc_pages', pages=structure.toc_pages|join('、')) }}{% endif %}
+          {#- Same rule as StructureResult.usable_headings: only `outline` is author-declared. #}
+          {%- if structure.tier != 'outline' %} · {{ t('diag.structure_guess') }}{% endif %}
         {%- endif %}
       </p>
     {% endif %}

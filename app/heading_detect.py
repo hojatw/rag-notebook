@@ -1,9 +1,12 @@
 """A12 — document heading detection, diagnostics only.
 
-`detect_structure` returns the headings it can stand behind, each with its
-position (section index, line index), or ``none``. A wrong section label sends a
-reader to the wrong place, while a missing one still leaves the page number, so
-every rule below prefers ``none`` over a guess.
+`detect_structure` returns the headings it found, each with its position
+(section index, line index), or ``none``. Only headings the author declared
+(tier ``outline``) may label a section, and only through
+`StructureResult.usable_headings`; the other tiers are guesses kept for the
+diagnostics panel. A wrong section label sends a reader to the wrong place,
+while a missing one still leaves the page number, so every rule below prefers
+``none`` over a guess.
 
 Sources of evidence:
 
@@ -122,19 +125,31 @@ class Heading:
 @dataclasses.dataclass
 class StructureResult:
     tier: str
-    headings: list[Heading] = dataclasses.field(default_factory=list)
+    #: Everything the detector found, guesses included. Diagnostics and tests
+    #: only: anything that labels a section must read `usable_headings`.
+    detected_headings: list[Heading] = dataclasses.field(default_factory=list)
     #: PDF page numbers detected as table-of-contents pages. Phase 2 must not
     #: index these as body text, or their entries pollute retrieval.
     toc_pages: list[int] = dataclasses.field(default_factory=list)
+
+    @property
+    def usable_headings(self) -> list[Heading]:
+        """The only entry point for labelling text with a section.
+
+        Empty unless the author declared the headings. Guessed tiers miss
+        headings, and the text after a missed one is then labelled with the
+        previous section (docs/ROADMAP.md A12, 2026-12-25 acceptance).
+        """
+        return self.detected_headings if self.tier == TIER_OUTLINE else []
 
     def summary(self) -> dict[str, Any]:
         """The compact, content-free shape stored in ``diagnostics_json``."""
         return {
             "tier": self.tier,
-            "headings": len(self.headings),
+            "headings": len(self.detected_headings),
             # Distinct levels, not the largest number: a document numbered
             # 一、 → （一） has two levels even though （一） maps to depth 3.
-            "levels": len({h.depth for h in self.headings}),
+            "levels": len({h.depth for h in self.detected_headings}),
             "toc_pages": self.toc_pages,
         }
 

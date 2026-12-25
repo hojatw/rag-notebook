@@ -583,12 +583,33 @@ Measured on *Test embedding model* and read back by `llm.embedding_window_budget
     - **打散測試：** 把 14 份文件（含重複的那份 FDA 仿單）的段落或行隨機打散，各 5 次，共 70 次，沒有一次被判為有結構。
     - **規則摘要：** 書籤與目錄都要在正文找得到才算數；目錄只用來佐證正文編號；編號要連號，並有目錄或子節佐證；條文文件只認章、節、條；每個標題都帶位置（第幾個 section、第幾行）；目錄有四成以上對不上正文，或一個標題底下占全文過半時，判為 `none`。
     - **已知限制（留給驗收確認）：** (1) 「一、二、三」且句尾沒有標點的待辦，仍會被當成標題，因為它和會議紀錄的正常標題長得一樣。(2) 帶 2.1、2.2 子項的待辦清單也會。(3) 篇幅短、內容集中在一節的文件，會因「占全文過半」被判為無結構。(4) 沒有編號又不在目錄或書籤裡的小標抓不到。
-  - **下一步：驗收關卡（不寫程式）。** 規則先凍結，換 10–15 份沒看過的文件，至少三分之一沒有結構，並包含 Heading 樣式的 DOCX、會議紀錄與公文編號；由人看版面標註，不用編號規則產生清單。門檻同上，且無結構文件誤判為有結構的份數要是 0。看過結果又改規則，就要換一批。沒過就停在 PR 1。
-    - **待 Philip 裁決：** 驗收文件由誰提供；驗收通過後，第一版是否只在引用標示章節、先不改切段。
+  - **驗收關卡（不寫程式）的規則。** 規則先凍結，換 10–15 份沒看過的文件，至少三分之一沒有結構，並包含 Heading 樣式的 DOCX、會議紀錄與公文編號；由人看版面標註，不用編號規則產生清單。門檻同上，且無結構文件誤判為有結構的份數要是 0。看過結果又改規則，就要換一批。沒過就停在 PR 1。
+  - **驗收結果（2026-12-25）：不過。** 用 15 份沒參與開發的公開文件測 PR 1 的版本（`a28fa86`），其中 10 份有章節、5 份沒有。
+
+    | 門檻 | 結果 | 判定 |
+    |---|---|---|
+    | 最近一層標題掛錯 ≤ 5%（看最差一份） | 最差 68.6% | 不過 |
+    | 完整路徑掛錯 ≤ 10%（看最差一份） | 最差 97.4% | 不過 |
+    | 無章節文件誤判為有章節 0 份 | 真實文件 0／5；自製待辦清單 2／2 誤判 | 真實文件通過，已知弱點仍在 |
+
+    - 10 份有章節的文件只有 3 份達標。另有 4 份被判為無結構：沒有標錯，但也沒有章節可用。
+    - **抓到的都是真標題，問題在漏抓。** 漏掉「附件」「發言摘要」「參考文獻」這類沒編號的標題後，後面的內文會繼續掛在前一章。
+    - **掛錯全部來自編號與目錄頁的推測。** 用到作者設定標題的 2 份都是 0%（一份 PDF 書籤、一份網頁；網頁那份是量測時繞過匯入錯誤後的結果）。
+  - **裁決（Philip，2026-12-25）：只採用作者設定的標題。** 標錯章節比沒標嚴重，所以只有 PDF 書籤、Word 標題樣式與 HTML h1–h6（tier `outline`）能產生可用章節。
+  - **PR 2 狀態（2026-12-25）：已實作，尚未驗收。** 後續功能只能從 `StructureResult.usable_headings` 取得章節，推測結果（`toc_page`、`numbering`）在那裡一律是空的；`detected_headings` 含推測，只供診斷與測試。診斷面板會註明「只是推測，不會用來標示章節」。偵測規則、sections、切段、索引與引用都沒有改變。
+    - **代價：** 能標章節的文件變少。那 15 份裡，10 份有章節的只剩 2 份可用（原本 6 份），中文 PDF 大多標不到，其他文件照舊顯示頁碼或段落。這 15 份已看過結果，只能用來開發，不能當驗收成績。
+    - **刻意不做：採用推測結果。** 試算過兩種補救：遇到「附件、參考文獻」就結束前一章，最差一份仍掛錯 62.1%；再加上每個標題最多管 800 字，仍有 8.6%，而且兩種都照樣誤判待辦清單。**重新考慮的條件：** 重驗通過後，實際使用發現標得到章節的文件太少而影響使用，並且有新做法能處理沒編號的標題與待辦清單，再用另一批沒看過的文件驗收。
+    - **刻意不做：讀取 Word 自訂樣式的大綱層級，或放寬「一個標題底下占全文過半就退回」。** 兩者一起放寬的試算中，最差一份掛錯 89.7%，還有一份沒有章節的新聞稿被判為有章節。重新考慮的條件：客戶的 Word 檔普遍使用自訂標題樣式，且有不靠放寬退回規則的做法。
+  - **下一步：換一批新文件重驗（不寫程式）。** 開始前定好、看過結果不再改的規則：
+    - 10–15 份新文件，不和前兩批重複或同源，下載前先給 Philip 看清單。
+    - 至少 5 份正常使用標題樣式的 Word（含中文）、3 份有書籤的 PDF、3 份網頁、3 份無章節文件（含真實待辦清單或會議紀錄）。
+    - 門檻不變，計分對象是 `usable_headings`；另外報告有多少份標得到章節，不設門檻。計分腳本執行前先由另一人或另一個模型複核。
+    - 作者只標大章、沒標小節時，照舊算掛錯，並分開列出比例。
+    - **待 Philip 裁決（重驗通過後）：** 第一版是否只在引用標示章節、先不改切段。
   - **PR 1 刻意不做：** 排版表格型 DOCX 的抽取（獨立的抽取問題；目前由自我檢查判為無結構）。重啟條件：客戶文件中這類 DOCX 多到影響使用。
   - **Phase 1 — detection only; no chunking change, no re-index.** `detect_headings(path) -> list[Heading] | None` with the cascade above; each layer must fail independently and fall through, and the `D` case must leave behaviour bit-identical. Feed the result **only** into the `A6a` diagnostics panel ("detected N sections, max depth M") so detection accuracy can be validated against real files **without paying the re-index cost**. Two known traps: a detected TOC page must be flagged *not to index* (or it pollutes retrieval with its own entries), and consecutive TOC pages must be merged. Heading depth is derivable from the numbering itself (`5.2.1.1` → 4; `三、` → 1; `51.` → 2); the zh-TW convention (`壹、` → `一、` → `（一）` → `1.` → `（1）`) is a published standard, so the patterns target a spec rather than guesswork. `ExtractionResult.details` is already documented as "free-form so a new format adds signals **without a schema change**" — the landing spot exists.
-  - **Phase 2 — boundaries + ancestor path (requires re-index).** Only after Phase 1 shows detection is accurate enough: `chunk_sections` respects heading boundaries, `heading_path` lands in the chunk row, Chroma metadata, and the citation label. Touches `citation_payload`, the UI citation rendering, and eval `expected_evidence` matching — plan those together.
-- **Per-source structure flag (decided 2026-08-22):** record on each source whether a usable structure signal was found, and **which tier produced it** (`outline` / `toc_page` / `numbering` / `none`). It belongs in the `A6a` diagnostics payload (`sources.diagnostics_json`) — the panel already exists and this is exactly the kind of extractor-known fact it was built for. Its job is **index-time gating**: a `none` source must not spend LLM tokens on `Q1-7`'s section summaries. It is *not* needed as a query-time filter — a source with no detected nodes contributes nothing to the section arm automatically.
+  - **Phase 2 — boundaries + ancestor path (requires re-index).** Only after Phase 1 passes the acceptance gate above, and reading `usable_headings` only: `chunk_sections` respects heading boundaries, `heading_path` lands in the chunk row, Chroma metadata, and the citation label. Touches `citation_payload`, the UI citation rendering, and eval `expected_evidence` matching — plan those together.
+- **Per-source structure flag (decided 2026-08-22):** record on each source whether a usable structure signal was found, and **which tier produced it** (`outline` / `toc_page` / `numbering` / `none`). It belongs in the `A6a` diagnostics payload (`sources.diagnostics_json`) — the panel already exists and this is exactly the kind of extractor-known fact it was built for. Its job is **index-time gating**: a source without author-declared headings (any tier but `outline`, decided 2026-12-25) must not spend LLM tokens on `Q1-7`'s section summaries. It is *not* needed as a query-time filter — a source with no detected nodes contributes nothing to the section arm automatically.
 - **Known corpus risk:** the target deployment's documents are research reports **plus vendor-authored documents of unpredictable structure**. The `none` tier is therefore expected to be **larger in the real corpus than the 23% measured above**, and mixed-structure notebooks (some sources structured, some not) will be the norm rather than the exception. Two consequences: (1) the `none` path is the *primary* path, not an edge case — it must be bit-identical to today's behaviour; (2) mixing creates a retrieval-fairness problem that `Q1-7` must solve, not this item.
 - **Deliberately not doing — external structure libraries.** Surveyed 2026-08-22: **PyMuPDF** is the most mature and fastest but is **AGPL**, a licensing risk for customer deployments — excluded on that basis alone. **Docling / Marker / MinerU / unstructured** are accurate but are ML layout pipelines requiring model downloads and inference, which contradicts this project's lean-dependency rule. **libpdf** targets exactly this problem but is still 0.0.1. **GROBID** — **excluded (decided 2026-08-22).** It is only strong on genuine academic papers; the customer corpus is research reports and vendor-authored documents with unpredictable structure, so its narrow assumption does not hold, and it would add a Java service for a subset of a subset. Conclusion: no drop-in lightweight library exists; the cascade above is ~200–300 lines with **zero new dependencies**.
 - **Unlocks:** [`QUALITY.md`](QUALITY.md) `Q1-7` (section summaries as a third retrieval arm).

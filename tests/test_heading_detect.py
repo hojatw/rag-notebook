@@ -62,7 +62,7 @@ def test_docx_heading_styles_are_the_outline_tier(tmp_path):
     ])
     result = detect_structure(path, ingest.extract_sections(path).sections)
     assert result.tier == TIER_OUTLINE
-    assert [(h.title, h.depth) for h in result.headings] == [("緒論", 1), ("研究方法", 1), ("樣本", 2)]
+    assert [(h.title, h.depth) for h in result.detected_headings] == [("緒論", 1), ("研究方法", 1), ("樣本", 2)]
     assert result.summary() == {"tier": TIER_OUTLINE, "headings": 3, "levels": 2, "toc_pages": []}
 
 
@@ -104,8 +104,8 @@ def test_toc_page_tier_merges_consecutive_pages_and_survives_a_broken_outline(tm
     result = detect_structure(path, sections)
     assert result.tier == TIER_TOC_PAGE
     assert result.toc_pages == [2, 3]
-    assert len(result.headings) == 9
-    assert all(not sections[h.section][0].startswith(("page 2 ", "page 3 ")) for h in result.headings)
+    assert len(result.detected_headings) == 9
+    assert all(not sections[h.section][0].startswith(("page 2 ", "page 3 ")) for h in result.detected_headings)
 
 
 def test_running_header_is_not_counted_as_many_headings(tmp_path):
@@ -168,14 +168,14 @@ def _pages(*pages: str, start: int = 1) -> list[tuple[str, str]]:
 def _detect(tmp_path, sections, name="x.pdf"):
     result = detect_structure(tmp_path / name, sections)
     # 每個標題都要指得回正文的那一行。
-    for h in result.headings:
+    for h in result.detected_headings:
         line = sections[h.section][1].splitlines()[h.line].strip()
         assert line and (h.title.startswith(line[:10]) or line.startswith(h.title))
     return result
 
 
 def _titles(result):
-    return [h.title for h in result.headings]
+    return [h.title for h in result.detected_headings]
 
 
 def _pdf_outline(monkeypatch, *headings):
@@ -220,7 +220,7 @@ def test_bookmark_position_is_the_body_not_the_contents_page(tmp_path, monkeypat
     _pdf_outline(monkeypatch, *[(t, t.split()[0].count(".") + 1) for t in REPORT_TITLES])
     result = _detect(tmp_path, _pages(REPORT_TOC, *REPORT_BODY))
     assert result.tier == TIER_OUTLINE
-    assert [h.section for h in result.headings] == [1, 2, 2, 3, 4]
+    assert [h.section for h in result.detected_headings] == [1, 2, 2, 3, 4]
 
 
 def test_long_sentence_in_a_heading_style_is_not_a_heading(tmp_path):
@@ -252,7 +252,7 @@ Figure 3 Mean Score over Time ......... 5"""
     result = _detect(tmp_path, sections)
     assert result.tier == TIER_TOC_PAGE
     assert [t.split()[0] for t in _titles(result)] == ["1", "2", "2.1", "2.2", "3"]
-    assert [h.depth for h in result.headings] == [1, 1, 2, 2, 1]
+    assert [h.depth for h in result.detected_headings] == [1, 1, 2, 2, 1]
 
 
 def test_sections_missing_from_the_contents_page_are_still_found(tmp_path):
@@ -294,14 +294,14 @@ def test_contents_list_without_page_numbers_is_not_the_position(tmp_path):
     titles = [x for n, t in enumerate(names, 1) for x in (f"{n} {t}", f"{n}.1 {t} in Adults")]
     sections = _pages("\n".join(titles), *(f"{t}\n{BODY}" for t in titles))
     result = _detect(tmp_path, sections)
-    assert [h.section for h in result.headings] == list(range(1, 11))
+    assert [h.section for h in result.detected_headings] == list(range(1, 11))
 
 
 def test_action_items_are_not_a_structure(tmp_path):
     sections = [("document", "會議紀錄\n待辦事項\n1. 請廠商下週提供報價\n2. 確認測試環境\n3. 更新專案時程\n4. 安排下次會議")]
     result = _detect(tmp_path, sections, "minutes.docx")
     assert result.tier == TIER_NONE
-    assert result.headings == []
+    assert result.detected_headings == []
 
 
 def test_numbered_sentences_are_not_headings(tmp_path):
@@ -332,7 +332,7 @@ def test_statute_uses_chapters_and_articles_only(tmp_path):
         f"第 {n} 條\n本條規定下列事項：\n一、藥品販賣業者\n二、藥品製造業者" for n in ("4", "4-1", "5", "6")
     )
     result = _detect(tmp_path, [("document", text)], "law.html")
-    assert [(h.title, h.depth) for h in result.headings] == [
+    assert [(h.title, h.depth) for h in result.detected_headings] == [
         ("第一章 總則", 1), ("第 1 條", 3), ("第 2 條", 3), ("第 3 條", 3),
         ("第二章 藥商", 1), ("第一節 通則", 2),
         ("第 4 條", 3), ("第 4-1 條", 3), ("第 5 條", 3), ("第 6 條", 3)]
@@ -349,8 +349,8 @@ def test_english_statute(tmp_path):
         (chapters[n] + "\n" if n in chapters else "") + f"Article {n}\nThe term applies to the following:\n1. Drugs\n2. Devices"
         for n in range(1, 9))
     result = _detect(tmp_path, [("document", text)], "act.html")
-    assert [h.title for h in result.headings if h.depth == 1] == list(chapters.values())
-    assert [h.title for h in result.headings if h.depth == 3] == [f"Article {n}" for n in range(1, 9)]
+    assert [h.title for h in result.detected_headings if h.depth == 1] == list(chapters.values())
+    assert [h.title for h in result.detected_headings if h.depth == 3] == [f"Article {n}" for n in range(1, 9)]
 
 
 def test_official_document_sequence_is_kept(tmp_path):
@@ -358,7 +358,7 @@ def test_official_document_sequence_is_kept(tmp_path):
         "壹、計畫緣起", "內文說明緣起。", "一、背景", "內文說明背景。", "二、目的", "內文說明目的。",
         "貳、執行方式", "內文說明方式。", "一、分工", "內文說明分工。", "（一）甲方", "內文說明甲方。", "（二）乙方", "內文說明乙方。"])
     result = _detect(tmp_path, [("document", text)], "plan.docx")
-    assert [h.depth for h in result.headings] == [1, 2, 2, 1, 2, 3, 3]
+    assert [h.depth for h in result.detected_headings] == [1, 2, 2, 1, 2, 3, 3]
 
 
 def test_official_sequence_listed_in_a_contents_page_keeps_its_levels(tmp_path):
@@ -366,7 +366,7 @@ def test_official_sequence_listed_in_a_contents_page_keeps_its_levels(tmp_path):
     toc = "\n".join(f"{t} ........ {n}" for n, t in enumerate(titles, 2))
     result = _detect(tmp_path, _pages(toc, *(f"{t}\n這一節的內文說明。" for t in titles)))
     assert result.tier == TIER_TOC_PAGE
-    assert [(h.title, h.depth) for h in result.headings] == list(zip(titles, [2, 3, 3, 2, 3, 2]))
+    assert [(h.title, h.depth) for h in result.detected_headings] == list(zip(titles, [2, 3, 3, 2, 3, 2]))
 
 
 def test_restarting_numbers_nest_under_roman_parts_and_appendices(tmp_path):
@@ -392,7 +392,7 @@ GLOSSARY .............................. 7"""
         f"GLOSSARY\n{BODY}",
     )
     result = _detect(tmp_path, sections)
-    assert [(h.title, h.depth) for h in result.headings] == [
+    assert [(h.title, h.depth) for h in result.detected_headings] == [
         ("I. INTRODUCTION", 1), ("Guideline Scope", 2), ("II. PRINCIPLES", 1), ("III. ANNEX", 1),
         ("1. SPONSOR", 2), ("1.1 Resources", 3), ("2. INVESTIGATOR", 2),
         ("APPENDICES", 1), ("Appendix A. BROCHURE", 2), ("A.1 Introduction", 3), ("A.3 Contents", 3),
@@ -428,3 +428,89 @@ def test_every_layer_swallows_its_own_errors(tmp_path, monkeypatch, layer):
         assert result.tier in (TIER_NUMBERING, TIER_NONE)
     else:
         assert result.tier == TIER_NONE
+
+
+# --- 只有作者設定的標題可用來標章節（2026-12-25 驗收後的裁決） ----------------
+# 推測的標題漏抓一個，後面的內文就會掛到前一章；案例都是自行編寫的。
+
+GUESSED_DOCUMENTS = {
+    "編號文件後接沒編號的附件": (
+        "一、會議目的\n說明本次會議的背景。\n二、討論事項\n各組說明目前進度。\n（一）時程\n預計下個月完成。\n"
+        "三、散會\n附件\n附件的內容和散會無關。\n這裡列出各組提供的補充資料。"
+    ),
+    "編號文件後接沒編號的發言摘要": (
+        "一、主席致詞\n感謝各位出席。\n二、報告事項\n說明執行情形。\n（一）經費\n目前執行過半。\n"
+        "三、散會\n委員發言摘要\n王委員：建議補充說明。\n李委員：同意辦理。"
+    ),
+    "句尾沒標點的待辦": "待辦清單\n一、請廠商提供報價\n二、確認測試環境\n三、更新專案時程\n四、安排下次會議",
+    "帶子項的待辦": (
+        "待辦清單\n1. 準備教育訓練\n2. 確認測試環境\n2.1 申請測試帳號\n2.2 匯入範例資料\n3. 更新專案時程"
+    ),
+}
+
+
+@pytest.mark.parametrize("text", GUESSED_DOCUMENTS.values(), ids=GUESSED_DOCUMENTS.keys())
+def test_guessed_headings_are_never_usable(tmp_path, text):
+    result = _detect(tmp_path, [("document", text)], "minutes.docx")
+    # 仍要被偵測到並留在診斷，否則這個測試守不住「推測結果不可用」。
+    assert result.tier == TIER_NUMBERING
+    assert result.summary()["headings"] >= 3
+    assert result.usable_headings == []
+
+
+def test_headings_backed_by_a_contents_page_are_still_a_guess(tmp_path):
+    result = _detect(tmp_path, _pages(REPORT_TOC, *REPORT_BODY))
+    assert result.tier == TIER_TOC_PAGE
+    assert _titles(result) == REPORT_TITLES
+    assert result.usable_headings == []
+
+
+def test_rejected_author_outline_does_not_make_the_guess_usable(tmp_path):
+    # 只有一個標題樣式，退回編號推測：不能因為文件裡有標題樣式就當成作者設定。
+    path = _docx(tmp_path / "g.docx", [
+        ("會議紀錄", "Heading 1"), ("一、會議目的", None), ("說明。", None),
+        ("二、討論事項", None), ("（一）時程", None), ("說明。", None),
+    ])
+    result = detect_structure(path, ingest.extract_sections(path).sections)
+    assert result.tier == TIER_NUMBERING
+    assert result.usable_headings == []
+
+
+def _bookmarked_pdf(path: Path, titles: list[str]) -> Path:
+    """每頁一個標題加內文，並有真正的 PDF 書籤。"""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    font = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    }))
+    for number, title in enumerate(titles):
+        page = writer.add_blank_page(width=612, height=792)
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+        stream = DecodedStreamObject()
+        stream.set_data(
+            f"BT /F1 12 Tf 72 720 Td ({title}) Tj 0 -20 Td (Body text for this part of the report.) Tj ET".encode())
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        writer.add_outline_item(title=title, page_number=number)
+    writer.write(str(path))
+    return path
+
+
+@pytest.mark.parametrize("kind", ["pdf_bookmarks", "docx_styles", "html_tags"])
+def test_headings_declared_by_the_author_are_usable(tmp_path, kind):
+    titles = ["Overview", "Methods", "Results"]
+    if kind == "pdf_bookmarks":
+        path = _bookmarked_pdf(tmp_path / "a.pdf", titles)
+    elif kind == "docx_styles":
+        path = _docx(tmp_path / "a.docx", [
+            row for t in titles for row in ((t, "Heading 1"), ("Body text for this part.", None))])
+    else:
+        path = tmp_path / "a.html"
+        path.write_text("".join(
+            f"<h{n}>{t}</h{n}><p>Body text for this part.</p>" for n, t in enumerate(titles, 1)), encoding="utf-8")
+    result = detect_structure(path, ingest.extract_sections(path).sections)
+    assert result.tier == TIER_OUTLINE
+    assert [h.title for h in result.usable_headings] == titles
