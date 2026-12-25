@@ -165,6 +165,10 @@ def _auth_diagnostics() -> dict[str, Any]:
     }
 
 
+# Largest id SQLite can bind; anything above raises OverflowError in the query.
+SQLITE_MAX_INTEGER = 2**63 - 1
+
+
 @router.get("/admin/index", response_class=HTMLResponse)
 def admin_index(
     request: Request,
@@ -335,7 +339,7 @@ def admin_feedback(
     user: Annotated[dict, Depends(require_admin)],
     rating: str = "",
     reason: str = "",
-    notebook_id: int = 0,
+    notebook_id: str = "",
     since: str = "",
     since_utc: str = "",
     limit: int = 0,
@@ -348,6 +352,13 @@ def admin_feedback(
     """
     rating = rating.strip()
     reason = reason.strip()
+    # A blank form field arrives as "", which an int parameter rejects with 422.
+    try:
+        notebook_filter = int(notebook_id) if notebook_id.strip() else 0
+    except ValueError:
+        notebook_filter = -1
+    if not 0 <= notebook_filter <= SQLITE_MAX_INTEGER:
+        raise HTTPException(status_code=400, detail=i18n.t("error.feedback_notebook_id_invalid"))
     since = since.strip()[:10]
     # U18: the table shows the viewer's dates, so the filter starts at the
     # viewer's midnight. app.js sends that instant; without it, compare in UTC.
@@ -359,7 +370,7 @@ def admin_feedback(
             conn,
             rating=rating,
             reason=reason,
-            notebook_id=notebook_id or None,
+            notebook_id=notebook_filter or None,
             since=since_instant.strftime("%Y-%m-%d %H:%M:%S") if since_instant else since,
             limit=limit,
         )
@@ -374,7 +385,7 @@ def admin_feedback(
             "returned": len(entries),
             "rating": rating,
             "reason": reason,
-            "notebook_id": notebook_id or None,
+            "notebook_id": notebook_filter or None,
             "since": since,
         },
     )
@@ -388,7 +399,7 @@ def admin_feedback(
             "filters": {
                 "rating": rating,
                 "reason": reason,
-                "notebook_id": notebook_id or "",
+                "notebook_id": notebook_filter or "",
                 "since": since,
                 "limit": limit,
             },

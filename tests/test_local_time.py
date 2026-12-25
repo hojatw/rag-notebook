@@ -141,6 +141,34 @@ def test_feedback_since_filter_uses_the_viewers_midnight(site):
     assert row in client.get("/admin/feedback?since=&since_utc=2027-01-01T00:00:00.000Z").text
 
 
+def test_feedback_filter_treats_a_blank_notebook_id_as_all_notebooks(site):
+    """瀏覽器送出表單時一定帶著 `notebook_id=`；留空曾經讓整頁回 422。"""
+    client, row = site["client"], f'datetime="{STAMP_ISO}"'
+    blank = "/admin/feedback?rating=&reason=&notebook_id="
+    for url in (blank, f"{blank}%20", f"{blank}&since=2026-07-31&since_utc="):
+        page = client.get(url)
+        assert page.status_code == 200 and row in page.text, url
+    # 起始日期仍然有效：台北 8/1 零點起算會留下這筆，8/2 起算不會。
+    assert row in client.get(f"{blank}&since=2026-08-01&since_utc=2026-07-31T16:00:00.000Z").text
+    later = client.get(f"{blank}&since=2026-08-02&since_utc=2026-08-01T16:00:00.000Z")
+    assert later.status_code == 200 and row not in later.text
+
+
+def test_feedback_filter_by_notebook_id(site):
+    client, row = site["client"], f'datetime="{STAMP_ISO}"'
+    match = client.get(f"/admin/feedback?notebook_id={site['nb']}")
+    assert row in match.text and f'name="notebook_id" type="number" min="1" value="{site["nb"]}"' in match.text
+    other = client.get(f"/admin/feedback?notebook_id={site['nb'] + 1}")
+    assert other.status_code == 200 and row not in other.text
+
+
+@pytest.mark.parametrize("value", ["abc", "1.5", "-1", "9" * 30])
+def test_feedback_filter_rejects_an_invalid_notebook_id_readably(site, value):
+    page = site["client"].get(f"/admin/feedback?notebook_id={value}", headers={"accept": "text/html"})
+    assert page.status_code == 400
+    assert "Notebook ID 必須是正整數" in page.text
+
+
 # --- 瀏覽器端 -----------------------------------------------------------------
 
 
@@ -261,7 +289,6 @@ def test_time_reappears_when_app_js_fails_to_load(site, open_page, browser):
 
 def test_feedback_filter_submits_the_local_midnight(site, open_page):
     page = open_page("/admin/feedback")
-    page.fill("input[name=notebook_id]", str(site["nb"]))
     page.fill("input[name=since]", "2026-08-01")
     page.click(".settings-section form button[type=submit]")
     page.wait_for_url("**since=2026-08-01**")
