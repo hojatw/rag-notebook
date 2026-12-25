@@ -1147,7 +1147,12 @@ def test_admin_reset_signs_the_target_out_everywhere(monkeypatch, tmp_path):
 
 
 def test_an_expired_session_is_refused(monkeypatch, tmp_path):
-    """Past the configured lifetime the token stops working, clock-based."""
+    """Past the configured lifetime the server refuses the token, clock-based.
+
+    The cookie is sent as an explicit header. Moving the clock also expires the
+    test client's own cookie jar, so a request relying on the jar would arrive
+    with no session cookie and be refused for that reason instead.
+    """
     import itsdangerous.timed
 
     monkeypatch.setenv("NOTEBOOKLM_SEED_DEMO_USERS", "0")
@@ -1155,7 +1160,9 @@ def test_an_expired_session_is_refused(monkeypatch, tmp_path):
 
     client = _settled_admin(main, tmp_path)
     try:
-        assert client.get("/notebooks", follow_redirects=False).status_code == 200
+        cookie = {"cookie": f"{main.SESSION_COOKIE_NAME}={client.cookies[main.SESSION_COOKIE_NAME]}"}
+        client.cookies.clear()
+        assert client.get("/notebooks", headers=cookie, follow_redirects=False).status_code == 200
 
         real_time = itsdangerous.timed.time.time
         monkeypatch.setattr(
@@ -1163,7 +1170,10 @@ def test_an_expired_session_is_refused(monkeypatch, tmp_path):
             "time",
             lambda: real_time() + main.SESSION_MAX_AGE_SECONDS + 60,
         )
-        assert client.get("/notebooks", follow_redirects=False).status_code == 303
+        response = client.get("/notebooks", headers=cookie, follow_redirects=False)
+        assert main.SESSION_COOKIE_NAME in response.request.headers["cookie"]
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
     finally:
         client.__exit__(None, None, None)
 
