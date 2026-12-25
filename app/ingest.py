@@ -808,6 +808,9 @@ def _extract_html_with_hidden(path: Path) -> tuple[list[tuple[str, str]], dict[s
     for element in soup.find_all(hidden=True):
         element.decompose()
     for element in soup.find_all(style=True):
+        # 外層已移除時，內層也一併失效、不能再讀屬性。
+        if element.decomposed:
+            continue
         style = element.get("style", "").lower().replace(" ", "")
         if "display:none" in style:
             element.decompose()
