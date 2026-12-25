@@ -205,9 +205,9 @@ class LLMRetryConfig:
     max_attempts: int = 3
     backoff_base_s: float = 0.5
     # Characters of the provider's error body folded into the raised exception,
-    # which is what reaches `logs/app.log` and `sources.error`. Bounded because
-    # a provider that echoes the rejected request would otherwise write the
-    # document text into both. 0 disables the detail entirely.
+    # which is what reaches the log files and `sources.error`. Text we sent is
+    # redacted from it (`llm._redact_request_echo`); the bound is a second limit
+    # on what an unusual echo could carry. 0 disables the detail entirely.
     error_body_chars: int = 400
 
 

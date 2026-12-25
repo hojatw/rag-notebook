@@ -526,6 +526,69 @@ def get_http_client() -> httpx.AsyncClient:
     return _http_client
 
 
+# How much of a provider's error must match what we sent before it counts as an
+# echo of it. Long enough that ordinary error wording ("maximum context length")
+# is not mistaken for document text; CJK carries more per character.
+_ECHO_WINDOW_CHARS = 16
+_ECHO_WINDOW_CJK_CHARS = 6
+_CJK_RUN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]+")
+_ECHO_REDACTED = "[redacted]"
+
+
+def _sent_texts(request: httpx.Request) -> list[str]:
+    """The document/prompt text in an outgoing chat or embedding request."""
+    try:
+        payload = json.loads(request.content)
+    except (ValueError, httpx.StreamError):
+        return []
+    if not isinstance(payload, dict):
+        return []
+    inputs = payload.get("input") or []
+    texts = [inputs] if isinstance(inputs, str) else list(inputs)
+    for message in payload.get("messages") or []:
+        content = message.get("content")
+        parts = content if isinstance(content, list) else [content]
+        texts += [part.get("text") if isinstance(part, dict) else part for part in parts]
+    return [" ".join(text.split()) for text in texts if isinstance(text, str)]
+
+
+def _redact_request_echo(body: str, request: httpx.Request, limit: int) -> str:
+    """Drop our API key and any text we sent from a provider's error body.
+
+    Some servers quote the rejected request back. The snippet ends up in the log
+    files and in ``sources.error``, neither of which may hold document text,
+    prompts or keys (O2). The provider's own wording is what an operator needs,
+    and it stays.
+    """
+    try:  # decode \uXXXX escapes, or echoed Chinese would not be recognised
+        body = json.dumps(json.loads(body), ensure_ascii=False)
+    except ValueError:
+        pass
+    body = " ".join(re.sub(r"\\[nrt]", " ", body).replace('\\"', '"').split())
+    for header in ("authorization", "api-key"):
+        key = request.headers.get(header, "").removeprefix("Bearer ").strip()
+        if key:
+            body = body.replace(key, _ECHO_REDACTED)
+    # Look one window past the limit so an echo cut off there is still seen.
+    body = body[: limit + _ECHO_WINDOW_CHARS]
+    echoed = bytearray(len(body))
+    texts = _sent_texts(request)
+    for size, cjk_only in ((_ECHO_WINDOW_CHARS, False), (_ECHO_WINDOW_CJK_CHARS, True)):
+        for start in range(len(body) - size + 1):
+            window = body[start : start + size]
+            if cjk_only and not _CJK_RUN_RE.fullmatch(window):
+                continue
+            if any(window in text for text in texts):
+                echoed[start : start + size] = b"\x01" * size
+    kept: list[str] = []
+    for index, char in enumerate(body):
+        if not echoed[index]:
+            kept.append(char)
+        elif index == 0 or not echoed[index - 1]:
+            kept.append(_ECHO_REDACTED)
+    return "".join(kept)
+
+
 def _attach_response_detail(exc: httpx.HTTPStatusError) -> str:
     """Fold the provider's error body into ``exc``'s message and return it.
 
@@ -548,12 +611,13 @@ def _attach_response_detail(exc: httpx.HTTPStatusError) -> str:
     if limit <= 0:
         return ""
     try:
-        body = " ".join((exc.response.text or "").split())
+        raw = " ".join((exc.response.text or "").split())
     except Exception:  # a streamed or already-closed response has no .text
         return ""
-    if not body:
+    if not raw:
         return ""
-    if len(body) > limit:
+    body = _redact_request_echo(raw, exc.request, limit)
+    if len(raw) > limit or len(body) > limit:
         body = body[:limit] + "\u2026"
     # Replace httpx's two-line message rather than appending to it: `sources.error`
     # is capped at 500 characters, and its boilerplate MDN link would crowd out

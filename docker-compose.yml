@@ -29,6 +29,8 @@ services:
       # it invalidates every saved API key (admin re-enters at /settings).
       NOTEBOOKLM_SECRET: ${NOTEBOOKLM_SECRET:?NOTEBOOKLM_SECRET must be set in .env}
       NOTEBOOKLM_LOG_LEVEL: ${NOTEBOOKLM_LOG_LEVEL:-INFO}
+      NOTEBOOKLM_LOG_MAX_BYTES: ${NOTEBOOKLM_LOG_MAX_BYTES:-5242880}
+      NOTEBOOKLM_LOG_BACKUP_COUNT: ${NOTEBOOKLM_LOG_BACKUP_COUNT:-5}
       # Ingest runs in the dedicated `worker` service below, so keep the web
       # process clean — heavy PDF extraction/embedding must not block requests.
       NOTEBOOKLM_INLINE_WORKER: "0"
@@ -76,9 +78,28 @@ services:
     environment:
       NOTEBOOKLM_SECRET: ${NOTEBOOKLM_SECRET:?NOTEBOOKLM_SECRET must be set in .env}
       NOTEBOOKLM_LOG_LEVEL: ${NOTEBOOKLM_LOG_LEVEL:-INFO}
+      NOTEBOOKLM_LOG_MAX_BYTES: ${NOTEBOOKLM_LOG_MAX_BYTES:-5242880}
+      NOTEBOOKLM_LOG_BACKUP_COUNT: ${NOTEBOOKLM_LOG_BACKUP_COUNT:-5}
+      # Names this worker's own log file: logs/worker-worker01.log. Every worker
+      # running at the same time needs a different id (see worker02 below).
+      NOTEBOOKLM_WORKER_ID: worker01
       # Only bound inside this container; not a published port or HTTP API.
       NOTEBOOKLM_JOBS_HEALTH_PORT: "8001"
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
       # - ./config.toml:/app/config.toml:ro   # optional, see app service above
+
+  # Example: a second ingest worker with its own id, and so its own log file
+  # (logs/worker-worker02.log). Do not use `--scale worker=2`: the copies would
+  # share one id, and the second would refuse to start. Read "More than one
+  # worker" in docs/DEVELOPMENT.md first.
+  # worker02:
+  #   extends:
+  #     service: worker
+  #   container_name: notebooklm-rag-poc-worker02
+  #   depends_on:
+  #     app:
+  #       condition: service_healthy
+  #   environment:
+  #     NOTEBOOKLM_WORKER_ID: worker02

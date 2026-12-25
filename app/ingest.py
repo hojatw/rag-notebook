@@ -2458,7 +2458,7 @@ def _scan_source_for_injection(
     return summary
 
 
-async def process_source(source_id: int) -> None:
+async def process_source(source_id: int, *, job_id: int | None = None) -> None:
     """Extract, chunk, embed, and persist vectors for one source record."""
     with connect() as conn:
         source = conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
@@ -2605,4 +2605,4 @@ async def process_source(source_id: int) -> None:
                 """,
                 (str(exc)[:500], dumps(failed_diagnostics), source_id),
             )
-        logger.exception("ingest_failed source_id=%s stage=%s", source_id, stage)
+        logger.exception("ingest_failed source_id=%s job_id=%s failed_stage=%s", source_id, job_id, stage)

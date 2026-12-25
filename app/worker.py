@@ -17,7 +17,6 @@ jobs are retried or failed via the queue's visibility timeout.
 """
 import asyncio
 import logging
-import os
 import signal
 
 import httpx
@@ -27,6 +26,7 @@ from .db import init_db
 from .ingest import process_source
 from .jobs import claim_next_job, mark_done, requeue_or_fail
 from .llm import close_http_client, set_http_client
+from .logging_setup import LoggingConfigError, configure_logging, worker_log_settings
 from .worker_health import start_health_server
 
 logger = logging.getLogger("notebooklm")
@@ -62,7 +62,7 @@ async def run_worker_loop(
             job["id"], job["source_id"], job["attempts"],
         )
         try:
-            await process_source(job["source_id"])
+            await process_source(job["source_id"], job_id=job["id"])
             mark_done(job["id"])
             logger.info("ingest_job_done job_id=%s source_id=%s", job["id"], job["source_id"])
         except asyncio.CancelledError:
@@ -98,11 +98,22 @@ async def _run_standalone() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=os.environ.get("NOTEBOOKLM_LOG_LEVEL", "INFO"),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    try:
+        log_settings = worker_log_settings()
+        configure_logging(log_settings)
+    except LoggingConfigError as exc:
+        raise SystemExit(f"worker_logging_config_invalid: {exc}") from None
+    logger.info(
+        "ingest_worker_logging worker_id=%s log_level=%s log_file=%s max_bytes=%s backup_count=%s",
+        log_settings.worker_id, log_settings.level, log_settings.log_file,
+        log_settings.max_bytes, log_settings.backup_count,
     )
-    asyncio.run(_run_standalone())
+    try:
+        asyncio.run(_run_standalone())
+    except Exception:
+        # Logged, not just raised: a bare traceback reaches the console only.
+        logger.exception("ingest_worker_crashed worker_id=%s", log_settings.worker_id)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

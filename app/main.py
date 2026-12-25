@@ -12,7 +12,6 @@ import logging
 import math
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from logging.handlers import RotatingFileHandler
 import time
 import uuid
 from pathlib import Path
@@ -59,6 +58,7 @@ import httpx
 
 from .llm import ARTIFACT_PROMPTS, FOLLOWUPS_CACHE_VERSION, close_http_client, compare_sources, comparison_source_items, generate_answer_result, generate_answer_stream, generate_artifact, generate_briefing, generate_starter_questions, minutes_declines_meeting, select_minutes_chunks, set_http_client, spread_sample, stream_meeting_minutes, suggest_followup_questions, translate_summary
 # Used by main itself (chat/ask flow, lifespan, message rendering):
+from .logging_setup import configure_logging, web_log_settings
 from .retrieval import (
     active_low_confidence_threshold,
     citation_payload,
@@ -96,11 +96,7 @@ from .vector_store import sync_from_sqlite
 
 BASE_DIR = Path(__file__).resolve().parent
 SECRET = get_app_secret()
-LOG_LEVEL = os.environ.get("NOTEBOOKLM_LOG_LEVEL", "INFO").upper()
-LOG_FILE = Path(os.environ.get("NOTEBOOKLM_LOG_FILE", BASE_DIR.parent / "logs" / "app.log"))
-LOG_MAX_BYTES = int(os.environ.get("NOTEBOOKLM_LOG_MAX_BYTES", str(5 * 1024 * 1024)))
-LOG_BACKUP_COUNT = int(os.environ.get("NOTEBOOKLM_LOG_BACKUP_COUNT", "5"))
-LOG_FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
+LOG_SETTINGS = web_log_settings()
 # Run the ingest worker inside the web process (P1-1). On by default so a lone
 # `uvicorn app.main:app` ingests as before; set to 0 in deployments that run a
 # dedicated `python -m app.worker` to keep ingest off the web process.
@@ -146,36 +142,7 @@ OIDC_STATE_COOKIE_MAX_AGE = 10 * 60
 OIDC_HTTP_TIMEOUT = 10.0
 
 
-def configure_logging() -> None:
-    """Configure console and rotating file logging for the application."""
-    level = getattr(logging, LOG_LEVEL, logging.INFO)
-    formatter = logging.Formatter(LOG_FORMAT)
-    root_logger = logging.getLogger()
-    root_logger.setLevel(level)
-
-    if not any(getattr(handler, "_notebooklm_console", False) for handler in root_logger.handlers):
-        console_handler = logging.StreamHandler()
-        console_handler.setFormatter(formatter)
-        console_handler.setLevel(level)
-        console_handler._notebooklm_console = True
-        root_logger.addHandler(console_handler)
-
-    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    log_file = LOG_FILE.resolve()
-    if not any(getattr(handler, "_notebooklm_log_file", None) == log_file for handler in root_logger.handlers):
-        file_handler = RotatingFileHandler(
-            log_file,
-            maxBytes=LOG_MAX_BYTES,
-            backupCount=LOG_BACKUP_COUNT,
-            encoding="utf-8",
-        )
-        file_handler.setFormatter(formatter)
-        file_handler.setLevel(level)
-        file_handler._notebooklm_log_file = log_file
-        root_logger.addHandler(file_handler)
-
-
-configure_logging()
+configure_logging(LOG_SETTINGS)
 logger = logging.getLogger(__name__)
 
 
@@ -298,7 +265,7 @@ async def lifespan(_app: FastAPI):
     logger.info(
         "app_started version=%s log_level=%s log_file=%s data_dir=%s inline_worker=%s "
         "session_max_age_h=%s",
-        build_label(), LOG_LEVEL, LOG_FILE, os.environ.get("NOTEBOOKLM_DATA_DIR", "data"), INLINE_WORKER,
+        build_label(), LOG_SETTINGS.level, LOG_SETTINGS.log_file, os.environ.get("NOTEBOOKLM_DATA_DIR", "data"), INLINE_WORKER,
         config.auth.session_max_age_hours,
     )
     try:

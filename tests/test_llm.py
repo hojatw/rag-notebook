@@ -846,6 +846,37 @@ def test_http_error_detail_is_bounded(monkeypatch):
     assert message.endswith("\u2026")
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"model": "e5-large", "input": ["藍鯨專案的預算是四千萬", "Confidential codename\nis Blue Whale"]},
+        {"model": "e5-large", "messages": [
+            {"role": "system", "content": "藍鯨專案的預算是四千萬"},
+            {"role": "user", "content": [{"type": "text", "text": "Confidential codename\nis Blue Whale"}]},
+        ]},
+    ],
+)
+def test_http_error_detail_drops_what_we_sent_but_keeps_the_explanation(monkeypatch, payload):
+    """A provider that quotes the request back must not put it in the logs (O2)."""
+    key = "sk-echoed-key-123456"
+    client, _ = _client_returning(monkeypatch, [(400, {
+        "message": "model e5-large rejected the input", "key": key, "request": payload,
+    })])
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            asyncio.run(llm._post_json_with_retry(
+                "http://e5.test/v1/x", {"Authorization": f"Bearer {key}"}, payload, 5.0
+            ))
+    finally:
+        asyncio.run(client.aclose())
+        llm.set_http_client(None)
+
+    message = str(caught.value)
+    assert "model e5-large rejected the input" in message
+    for leaked in (key, "藍鯨", "四千萬", "Confidential", "Blue Whale"):
+        assert leaked not in message
+
+
 def test_retryable_status_still_carries_detail_when_it_finally_gives_up(monkeypatch):
     """A 5xx that exhausts retries is the other case an operator has to debug."""
     client, calls = _client_returning(monkeypatch, [(503, {"message": "no free GPU slots"})])

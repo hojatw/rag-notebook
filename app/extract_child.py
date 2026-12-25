@@ -29,6 +29,8 @@ import os
 import sys
 from pathlib import Path
 
+from .logging_setup import limit_content_loggers, resolve_level
+
 
 def _limit_cpu(seconds: int) -> None:
     """Backstop for an orphaned child: the kernel ends it after ``seconds`` of CPU.
@@ -122,9 +124,10 @@ def main(argv: list[str]) -> int:
     _prefer_oom_kill()
     logging.basicConfig(
         stream=sys.stderr,
-        level=os.environ.get("NOTEBOOKLM_LOG_LEVEL", "INFO").upper(),
+        level=resolve_level(os.environ)[0],
         format="%(levelname)s %(name)s %(message)s",
     )
+    limit_content_loggers()
     _limit_memory(memory_limit)
     from .ingest import extract_sections
 

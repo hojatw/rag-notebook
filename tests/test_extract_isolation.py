@@ -256,7 +256,7 @@ def test_queue_keeps_draining_behind_a_hung_source(fresh_modules, local_embed, t
     db, ingest = fresh_modules.db, fresh_modules.ingest
     pid_file = tmp_path / "child.pid"
     real_argv = ingest._extract_child_argv
-    monkeypatch.setattr(ingest.config.jobs, "extract_timeout_s", 1.0)
+    monkeypatch.setattr(ingest.config.jobs, "extract_timeout_s", 3.0)  # the good source's real child must fit in it too
     monkeypatch.setattr(
         ingest,
         "_extract_child_argv",
