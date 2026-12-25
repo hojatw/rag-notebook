@@ -9,6 +9,8 @@ Covers:
   - Edge cases (empty, whitespace, single short sentence)
   - Cross-section packing + span labels (chunk_sections)
 """
+import pytest
+
 from app.ingest import (
     CJK_TARGET_CHARS,
     LATIN_TARGET_CHARS,
@@ -158,6 +160,61 @@ def test_chunk_long_sentence_split_by_soft_punctuation():
     for chunk in out:
         assert len(chunk) <= CJK_TARGET_CHARS, f"chunk over target: {len(chunk)} > {CJK_TARGET_CHARS}"
     assert len(out) >= 2
+
+
+def _without_whitespace(text: str) -> str:
+    return "".join(text.split())
+
+
+def test_chunk_long_sentence_keeps_numeric_range_commas():
+    # 信賴區間少了逗號會變成「(0.52 0.90)」，引文就和原文不同。
+    sentence = "整體存活期風險比 0.69 (0.52, 0.90)，無惡化存活期 0.52 (0.43, 0.64)；" * 6
+    chunks = chunk_text(sentence, target_chars=120, overlap_sentences=0)
+
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 120 for chunk in chunks)
+    assert "0.69 (0.52, 0.90)，" in chunks[0]
+    assert _without_whitespace("".join(chunks)) == _without_whitespace(sentence)
+
+
+@pytest.mark.parametrize("mark", ["，", "、", "；", ",", ";"])
+def test_chunk_long_sentence_keeps_every_soft_punctuation_mark(mark):
+    sentence = mark.join(["肺癌黑色素瘤"] * 12) + "。"
+    chunks = chunk_text(sentence, target_chars=20, overlap_sentences=0)
+
+    assert "".join(chunks) == sentence
+    assert all(len(chunk) <= 20 for chunk in chunks)
+    # 標點留在前一段的尾端，不會跑到下一段開頭。
+    assert all(chunk.endswith(mark) for chunk in chunks[:-1])
+
+
+def test_chunk_long_sentence_does_not_emit_punctuation_only_chunk():
+    # 片段剛好等於上限時，後面的標點放不下，但不能自成一個沒有內容的 chunk。
+    sentence = "甲" * 20 + "，" + "乙" * 10
+    chunks = chunk_text(sentence, target_chars=20, overlap_sentences=0)
+
+    assert "".join(chunks) == sentence
+    assert all(len(chunk) <= 20 for chunk in chunks)
+    assert "，" not in chunks
+
+
+@pytest.mark.parametrize("numeric_range", ["(0.52, 0.90)", "(3,15)", "(2.8, 37.5+)", "（0.52，0.90）"])
+def test_chunk_long_sentence_does_not_cut_inside_a_numeric_range(numeric_range):
+    # 逐字移動區間的位置，讓上限輪流落在區間的每一個字上。
+    for offset in range(1, 41):
+        sentence = "甲" * offset + "，" + "風險比" + numeric_range + "，" + "乙" * 30
+        chunks = chunk_text(sentence, target_chars=40, overlap_sentences=0)
+
+        assert any(numeric_range in chunk for chunk in chunks), (offset, chunks)
+        assert all(len(chunk) <= 40 for chunk in chunks)
+
+
+def test_chunk_table_row_whose_only_commas_are_in_ranges_keeps_ranges_whole():
+    # 表格列常常只有區間裡有逗號；區間後面必須能切，否則會退回硬切而切進區間。
+    row = "風險比 (95% CI) " + "| 0.61 (0.45, 0.83) " * 20
+    for target in range(40, 70):
+        chunks = chunk_text(row, target_chars=target, overlap_sentences=0)
+        assert sum(chunk.count("(0.45, 0.83)") for chunk in chunks) == 20, target
 
 
 def test_chunk_long_sentence_hard_cut_when_no_soft_punctuation():
