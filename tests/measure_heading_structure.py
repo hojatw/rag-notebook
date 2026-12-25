@@ -2,8 +2,9 @@
 
 回答 docs/ROADMAP.md A12 Phase 0 的兩個問題：
 
-(a) 多少比例的文件帶可用結構訊號，依 outline > TOC 頁 > 編號樣式 > 字級
-    的順序分層（每份文件只算最高的那一層；字級只當加分訊號另列）。
+(a) 多少比例的文件帶可用結構訊號（層級由 `app/heading_detect.py` 判定；字級
+    只當加分訊號另列）。2026-10-26 的數字是用本腳本當時自帶的寬鬆規則量的；
+    2026-12-25 起改用正式偵測，前後數字不能直接相比。
 (b) 用 `app/ingest.py` 現有的 `extract_sections` + `chunk_sections`（只呼叫、
     不修改）切出的 chunk，有多少比例跨越章節邊界。
 
@@ -30,107 +31,18 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from app.heading_detect import detect_structure  # noqa: E402
 from app.ingest import chunk_sections, extract_sections  # noqa: E402
 
-MIN_OUTLINE_NODES = 3  # 2026-08-22 量到「有 outline 但只有 1 個節點」的情況
-MIN_TOC_LINES = 5
-MIN_NUMBERED_HEADINGS = 3
-MAX_HEADING_CHARS = 40
 STRADDLE_MIN_PREFIX = 30
 TOC_CHUNK_HITS = 3
 FONT_SAMPLE_PAGES = 20
 
-_CN_NUM = "一二三四五六七八九十百"
-_NUMBERED_HEADING_RE = re.compile(
-    r"^\s*("
-    rf"第\s*[{_CN_NUM}\d]+\s*(-\s*\d+\s*)?[章節篇部條]"
-    r"|[壹貳參叁肆伍陸柒捌玖拾]+[、．.]"
-    rf"|[{_CN_NUM}]+[、．]"
-    rf"|[（(][{_CN_NUM}]+[）)]"
-    r"|\d{1,2}(\.\d{1,2}){0,3}\.?\s+\S"
-    r"|(Chapter|Section)\s+\d+"
-    r")"
-)
-_TOC_LINE_RE = re.compile(r"^(?P<title>.{2,80}?)\s*(?:[.．·…_\-\s]{3,})\s*(?P<page>\d{1,4})\s*$")
 _WS_RE = re.compile(r"\s+")
 
 
 def _norm(text: str) -> str:
     return _WS_RE.sub("", text)
-
-
-def _flatten_outline(items, out: list[str]) -> None:
-    for item in items:
-        if isinstance(item, list):
-            _flatten_outline(item, out)
-        else:
-            title = getattr(item, "title", None)
-            if title and title.strip():
-                out.append(title.strip())
-
-
-def outline_titles(path: Path) -> list[str]:
-    if path.suffix.lower() == ".pdf":
-        from pypdf import PdfReader
-
-        try:
-            titles: list[str] = []
-            _flatten_outline(PdfReader(str(path)).outline, titles)
-            return titles
-        except Exception:
-            return []
-    if path.suffix.lower() == ".docx":
-        # DOCX 的對應物是 Heading / 標題 樣式，與 PDF outline 同屬作者明示的結構。
-        from docx import Document
-
-        titles = []
-        for para in Document(str(path)).paragraphs:
-            style = (para.style.name or "") if para.style is not None else ""
-            if (style.startswith("Heading") or style.startswith("標題")) and para.text.strip():
-                titles.append(para.text.strip())
-        return titles
-    if path.suffix.lower() in {".html", ".htm"}:
-        # HTML 的對應物是 h1–h6；_extract_html 用 get_text() 把它們攤平成一般行。
-        from bs4 import BeautifulSoup
-
-        soup = BeautifulSoup(path.read_bytes(), "html.parser")
-        return [h.get_text(" ", strip=True) for h in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]) if h.get_text(strip=True)]
-    return []
-
-
-def _lines(sections: list[tuple[str, str]]):
-    for location, text in sections:
-        for line in text.splitlines():
-            line = line.strip()
-            if line:
-                yield location, line
-
-
-def toc_titles(sections: list[tuple[str, str]]) -> list[str]:
-    """同一頁上 >= MIN_TOC_LINES 行「標題 + 點引線/空白 + 頁碼」且頁碼大致遞增。"""
-    by_page: dict[str, list[tuple[str, int]]] = {}
-    for location, line in _lines(sections):
-        match = _TOC_LINE_RE.match(line)
-        if match and not match.group("title").strip().isdigit():
-            page = location.split(" paragraph")[0]
-            by_page.setdefault(page, []).append((match.group("title").strip(), int(match.group("page"))))
-    titles: list[str] = []
-    for entries in by_page.values():
-        if len(entries) < MIN_TOC_LINES:
-            continue
-        pages = [p for _, p in entries]
-        ascending = sum(1 for a, b in zip(pages, pages[1:]) if b >= a)
-        if ascending >= 0.8 * (len(pages) - 1):
-            titles.extend(t for t, _ in entries)
-    return titles
-
-
-def numbered_titles(sections: list[tuple[str, str]]) -> list[str]:
-    titles = []
-    for _, line in _lines(sections):
-        if len(line) <= MAX_HEADING_CHARS and _NUMBERED_HEADING_RE.match(line) and not _TOC_LINE_RE.match(line):
-            titles.append(line)
-    return titles
 
 
 def large_font_share(path: Path) -> float | None:
@@ -176,20 +88,13 @@ def straddling_chunks(chunks: list[tuple[str, str]], titles: list[str]) -> tuple
 def measure(path: Path) -> dict:
     result = extract_sections(path)
     sections = result.sections
-    tier, titles = "none", []
-    outline = outline_titles(path)
-    if len(outline) >= MIN_OUTLINE_NODES:
-        tier, titles = "outline", outline
-    elif len(toc := toc_titles(sections)) >= MIN_TOC_LINES:
-        tier, titles = "toc_page", toc
-    elif len(numbered := numbered_titles(sections)) >= MIN_NUMBERED_HEADINGS:
-        tier, titles = "numbering", numbered
+    structure = detect_structure(path, sections)
+    tier, titles = structure.tier, [h.title for h in structure.headings]
     chunks = chunk_sections(sections)
     straddle, toc_like = straddling_chunks(chunks, titles) if titles else (0, 0)
     return {
         "file": path.name,
         "tier": tier,
-        "outline_nodes": len(outline),
         "headings": len(titles),
         "font_share": large_font_share(path),
         "chunks": len(chunks),
@@ -215,11 +120,11 @@ def main() -> int:
             rows.append(measure(f))
         except Exception as exc:  # 一份壞檔不該中斷整次量測
             print(f"SKIP {f.name}: {exc}", file=sys.stderr)
-    print("| file | tier | outline nodes | headings | big-font % | chunks | TOC-like | straddle |")
-    print("|---|---|---|---|---|---|---|---|")
+    print("| file | tier | headings | big-font % | chunks | TOC-like | straddle |")
+    print("|---|---|---|---|---|---|---|")
     for r in rows:
         fs = "-" if r["font_share"] is None else f"{r['font_share']:.1%}"
-        print(f"| {r['file'][-40:]} | {r['tier']} | {r['outline_nodes']} | {r['headings']} | {fs} | {r['chunks']} | {r['toc_like']} | {r['straddle']} |")
+        print(f"| {r['file'][-40:]} | {r['tier']} | {r['headings']} | {fs} | {r['chunks']} | {r['toc_like']} | {r['straddle']} |")
     tiers = Counter(r["tier"] for r in rows)
     print(f"\n(a) n={len(rows)}: " + ", ".join(f"{t} {tiers[t]} ({tiers[t] / len(rows):.0%})" for t in ("outline", "toc_page", "numbering", "none")))
     for ext in sorted({Path(r["file"]).suffix.lower() for r in rows}):
