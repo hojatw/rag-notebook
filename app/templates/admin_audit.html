@@ -99,8 +99,8 @@
             {% for event in events %}
               <tr>
                 <td>
-                  {{ event.created_at[:10] }}
-                  <br><span class="muted small">{{ event.created_at[11:19] }}</span>
+                  {{ local_time(event.created_at, 'date') }}
+                  <br><span class="muted small">{{ local_time(event.created_at, 'time') }}</span>
                 </td>
                 <td>
                   <strong>{{ event.actor_username or t('audit.unknown_actor') }}</strong>

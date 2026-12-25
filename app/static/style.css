@@ -3017,6 +3017,17 @@ legend {
   overflow: hidden;
 }
 
+/* U18: hold the UTC text back until app.js converts it. The delay ends by itself
+   so a page whose app.js failed to load still shows the labelled UTC time. */
+.js time[data-local-time]:not([data-localized]) {
+  animation: reveal-utc-time 0s linear 2s both;
+}
+
+@keyframes reveal-utc-time {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}
+
 .notebook-time {
   margin-top: auto;
   padding-top: 6px;

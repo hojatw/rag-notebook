@@ -58,8 +58,10 @@
         <input name="notebook_id" type="number" min="1" value="{{ filters.notebook_id }}">
       </label>
       <label>
-        {{ t('feedback_admin.filter_since') }}
+        <span>{{ t('feedback_admin.filter_since') }}<noscript> (UTC)</noscript></span>
         <input name="since" type="date" value="{{ filters.since }}">
+        {# U18: app.js fills this with the viewer's midnight for that date. #}
+        <input name="since_utc" type="hidden" data-local-midnight-of="since">
       </label>
       <button type="submit" class="small">{{ t('feedback_admin.filter_apply') }}</button>
       <a class="ghost small" href="/admin/feedback">{{ t('feedback_admin.filter_clear') }}</a>
@@ -84,7 +86,7 @@
           <tbody>
             {% for entry in entries %}
               <tr>
-                <td class="nowrap small">{{ entry.created_at }}</td>
+                <td class="nowrap small">{{ local_time(entry.created_at) }}</td>
                 <td class="small">{{ entry.username }}</td>
                 <td class="small" x-data="{ expanded: false }">
                   <a href="/notebooks/{{ entry.notebook_id }}">{{ entry.notebook_title }}</a>

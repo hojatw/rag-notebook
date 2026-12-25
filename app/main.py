@@ -819,6 +819,56 @@ def relative_time(value: str | None) -> str:
     return value[:10]
 
 
+def parse_utc(value: str | float | None) -> datetime | None:
+    """A stored timestamp (SQLite text, ISO 8601, or epoch seconds) as aware UTC.
+
+    Text without an offset is UTC, because that is what `CURRENT_TIMESTAMP`
+    writes. Returns None for anything missing or unreadable.
+    """
+    if not value:
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            return datetime.fromtimestamp(value, timezone.utc)
+        dt = datetime.fromisoformat(value)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+# Text shapes for `local_time()`. `LOCAL_TIME_FORMATS` in app.js has the same keys.
+LOCAL_TIME_FORMATS = {
+    "datetime": "%Y-%m-%d %H:%M:%S",
+    "date": "%Y-%m-%d",
+    "time": "%H:%M:%S",
+    "minute": "%m-%d %H:%M",
+}
+
+
+def local_time(value: str | float | None, style: str = "datetime") -> Markup:
+    """U18: a `<time>` element that app.js rewrites into the viewer's timezone.
+
+    The server does not know that timezone, so the text it renders is UTC and
+    says so; without JavaScript that text is what the reader sees.
+    """
+    if not value:
+        return Markup("—")
+    dt = parse_utc(value)
+    if dt is None:
+        return escape(value)
+    return Markup('<time datetime="{}" data-local-time="{}" title="{} UTC">{} UTC</time>').format(
+        dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        style,
+        dt.strftime(LOCAL_TIME_FORMATS["datetime"]),
+        dt.strftime(LOCAL_TIME_FORMATS[style]),
+    )
+
+
+templates.env.globals["local_time"] = local_time
+
+
 def sql_like_escape(value: str) -> str:
     """Escape user text for a LIKE query using backslash as ESCAPE."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

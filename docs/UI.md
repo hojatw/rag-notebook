@@ -244,6 +244,27 @@ expansions/answer note 均由真正的 `<label>` 包住。Hint delete 必須是�
   「目前模型未通過圖片理解測試,請管理員到 /settings 執行測試或改用 OCR-only 模式」。不要把這寫成一般
   「不支援檔案格式」。
 
+### 3.12 時間 `local_time()` **[標準]**
+資料庫存 UTC，畫面顯示瀏覽器時區（U18）。**模板不要直接輸出 `created_at` 之類的原值**，也不要切字串：
+
+```jinja
+{{ local_time(row.created_at) }}            {# 2026-08-01 01:30:05 #}
+{{ local_time(row.created_at, 'date') }}    {# 2026-08-01 #}
+{{ local_time(row.created_at, 'time') }}    {# 01:30:05 #}
+{{ local_time(row.created_at, 'minute') }}  {# 08-01 01:30，窄欄位用 #}
+```
+
+- 伺服器輸出 `<time>`，文字是標明「UTC」的時間；`app.js` 的 `localizeTimes()` 在載入與每次 HTMX 更新後
+  改寫成當地時間，並把完整時間與時差放進 `title`。只看 `datetime` 屬性，重複執行不會換算兩次。
+- 新增格式時，`app/main.py` 與 `app.js` 的 `LOCAL_TIME_FORMATS` 要一起改。
+- 換算前文字由 CSS 暫時隱藏以免閃爍；`app.js` 沒載入時約 2 秒後顯示 UTC。
+- **放進文案的佔位符**：先跳脫文案再格式化，`{{ (t('key') | e).format(at=local_time(x)) }}`；直接傳給 `t()`
+  會把標籤顯示成文字。放在 `.alert`／`.warn`／`.notice` 裡時整句再包一層 `<span>`，因為提示框是 flex
+  容器，否則一句話會被拆成好幾欄。
+- 日期篩選要與畫面上的日期一致：加 `<input type="hidden" name="…_utc" data-local-midnight-of="日期欄位名">`，
+  送出時會填入該日當地零點的 UTC 時刻（見 `admin_feedback.html`）。
+- 只需要「多久以前」時用 `relative_time()`。
+
 ---
 
 ## 4. 互動行為標準(已半成形,以下為定版)

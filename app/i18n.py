@@ -542,6 +542,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "error.eval_run_not_found": "找不到 Eval run。",
         "error.eval_set_run_active": "Eval run 仍在執行，不能刪除此 Eval Set。",
         "error.eval_question_empty": "問題不可為空。",
+        "error.feedback_notebook_id_invalid": "Notebook ID 必須是正整數；留空代表不限筆記本。",
         "error.eval_expected_source_invalid": "預期來源格式不正確。",
         "error.eval_expected_source_wrong_set": "預期來源不屬於此 Eval Set。",
         "error.eval_item_not_found": "找不到 eval item。",
