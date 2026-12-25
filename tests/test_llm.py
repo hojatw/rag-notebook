@@ -1,4 +1,6 @@
 import asyncio
+import html
+import json
 import importlib
 
 import httpx
@@ -844,6 +846,88 @@ def test_http_error_detail_is_bounded(monkeypatch):
     message = str(caught.value)
     assert len(message) <= llm.config.llm_retry.error_body_chars + 120
     assert message.endswith("\u2026")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"model": "e5-large", "input": ["藍鯨專案的預算是四千萬", "Confidential codename\nis Blue Whale"]},
+        {"model": "e5-large", "messages": [
+            {"role": "system", "content": "藍鯨專案的預算是四千萬"},
+            {"role": "user", "content": [{"type": "text", "text": "Confidential codename\nis Blue Whale"}]},
+        ]},
+    ],
+)
+def test_http_error_detail_drops_what_we_sent_but_keeps_the_explanation(monkeypatch, payload):
+    """A provider that quotes the request back must not put it in the logs (O2)."""
+    key = "sk-echoed-key-123456"
+    client, _ = _client_returning(monkeypatch, [(400, {
+        "message": "model e5-large rejected the input", "key": key, "request": payload,
+    })])
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            asyncio.run(llm._post_json_with_retry(
+                "http://e5.test/v1/x", {"Authorization": f"Bearer {key}"}, payload, 5.0
+            ))
+    finally:
+        asyncio.run(client.aclose())
+        llm.set_http_client(None)
+
+    message = str(caught.value)
+    assert "model e5-large rejected the input" in message
+    for leaked in (key, "藍鯨", "四千萬", "Confidential", "Blue Whale"):
+        assert leaked not in message
+
+
+_ECHO_TEXT = "王小明的薪資是九十萬元\nName: Bob\nSalary: 900k\nID: A123456789\nTom & Ann's path C:\\new\\table 😀 budget"
+_ECHO_LEAKS = ("王小明", "九十萬", "Bob", "900k", "A123456789", "Ann", "table")
+
+
+def _redact(body, sent, *, key="", limit=400):
+    request = httpx.Request("POST", "http://x", headers={"api-key": key} if key else {}, json={"input": sent})
+    return llm._redact_request_echo(body, request, limit)
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda t: json.dumps({"message": "bad request", "input": t}),
+        lambda t: json.dumps({"message": "bad request", "input": t}, ensure_ascii=False),
+        lambda t: "bad request: " + json.dumps({"input": t}),
+        lambda t: "data: " + json.dumps({"message": "bad request", "input": t}),
+        lambda t: json.dumps({"error": {"message": json.dumps({"message": "bad request", "input": t})}}),
+        lambda t: json.dumps({"message": f"bad request {[t]!r}"}),
+        lambda t: "<p>bad request " + html.escape(t) + "</p>",
+    ],
+    ids=["json", "json-utf8", "prefixed", "sse", "nested", "repr", "html"],
+)
+def test_request_echo_is_redacted_in_every_shape(wrap):
+    message = _redact(wrap(_ECHO_TEXT), [_ECHO_TEXT])
+    assert "bad request" in message
+    assert "738b" not in message, "still there as a \\u738b escape"
+    for leaked in _ECHO_LEAKS:
+        assert leaked not in message
+
+
+@pytest.mark.parametrize("short", ["A123456789", "薪資三百萬", "Bob earns 900k"])
+def test_short_echoed_input_is_redacted(short):
+    assert _redact(f"invalid input {short} given", [short]) == "invalid input [redacted] given"
+
+
+def test_echo_crossing_the_length_limit_is_not_pulled_back_in():
+    sent = "Patient John Smith has a confidential diagnosis"
+    for padding in range(60, 101):
+        assert "Patient" not in _redact("x" * padding + " " + sent * 3, [sent], limit=100)
+
+
+def test_redaction_leaves_ordinary_error_wording_alone():
+    wording = "This model's maximum context length is 512 tokens, but the input has 513."
+    assert _redact(wording, ["model\ninput\nerror", "Quarterly report on sales"], key="e") == wording
+
+
+def test_model_output_returned_in_an_error_is_dropped():
+    message = _redact('{"message": "invalid json", "failed_generation": "The patient has lymphoma"}', ["q"])
+    assert "invalid json" in message and "lymphoma" not in message
 
 
 def test_retryable_status_still_carries_detail_when_it_finally_gives_up(monkeypatch):

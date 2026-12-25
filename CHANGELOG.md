@@ -9,6 +9,30 @@
 
 ## [未發布]
 
+### 升級注意事項
+
+- **獨立匯入 worker 開始寫自己的記錄檔**，預設是 `logs/worker-worker01.log`。單一 worker 的
+  Compose 部署不需要設定。磁碟用量預設每個程式最多約 30 MB（網頁加一個 worker 約 60 MB）。
+- **同時跑兩個以上獨立 worker 的部署，升級前要先給每個 worker 不同的 `NOTEBOOKLM_WORKER_ID`**，
+  否則第二個會拒絕啟動並說明原因。設定方式見 `docs/DEVELOPMENT.md` → *Log files and workers*。
+- `NOTEBOOKLM_LOG_MAX_BYTES`、`NOTEBOOKLM_LOG_BACKUP_COUNT` 設成負數時，程式改為拒絕啟動
+  （以前會默默變成不輪替，檔案無限長大）。
+
+### 新增
+
+- **匯入失敗的原因會留在 worker 的記錄檔**（`O2`）：含 `source_id`、`job_id`、`failed_stage` 與完整
+  traceback，容器記錄輪替後仍查得到；`docker compose logs worker` 照常可用。記錄檔無法建立時，
+  worker 繼續匯入，只輸出到 console。
+- 新環境變數 `NOTEBOOKLM_WORKER_ID`、`NOTEBOOKLM_WORKER_LOG_FILE`；Compose 可從 `.env` 設定
+  `NOTEBOOKLM_LOG_MAX_BYTES` 與 `NOTEBOOKLM_LOG_BACKUP_COUNT`。
+
+### 變更
+
+- `ingest_failed` 記錄的欄位 `stage=` 改名為 `failed_stage=`，並加上 `job_id=`。worker 的 console
+  格式與網頁程式統一（logger 名稱加上方括號）。
+- `NOTEBOOKLM_LOG_LEVEL` 填錯時，網頁程式、worker 與檔案解析一律改用 `INFO` 並留下警告。以前
+  worker 會無法啟動，檔案解析會每次都失敗。
+
 ### 修正
 
 - **畫面上的時間改以瀏覽器所在時區顯示（U18）。** 以前直接顯示資料庫的 UTC 原值，台灣使用者
@@ -21,6 +45,13 @@
   建立資料庫的瞬間（例如多個 uvicorn worker 首次啟動）；既有資料庫不受影響。
 - **回饋頁的篩選在 Notebook ID 留空時不再出錯。** 以前留空就按「篩選」會回 422，等於一定要填 ID
   才能篩選；現在留空代表不限筆記本。無效的 ID 會顯示說明，不再是一段 JSON 或伺服器錯誤。
+
+### 安全性
+
+- 模型服務的錯誤訊息若回傳了我們送出的內容，其中的 API key、來源文字與 prompt 會換成
+  `[redacted]`，服務本身的說明文字保留。這是比對式的過濾，單一短字或被服務改寫過的內容仍可能留下；
+  要完全不記錄，設 `[llm_retry] error_body_chars = 0`。
+- 記錄等級設為 `DEBUG` 時，PDF 解析器不再把文件內容印進記錄。
 
 ## [0.12.0] - 2026-12-08
 
