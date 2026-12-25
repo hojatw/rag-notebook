@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,30 @@ UPLOAD_DIR = DATA_DIR / "uploads"
 SEED_DEMO_USERS_ENV = "NOTEBOOKLM_SEED_DEMO_USERS"
 
 
+#: How long a statement waits for another connection's lock.
+BUSY_TIMEOUT_MS = 5000
+_WAL_RETRY_INTERVAL_S = 0.02
+
+
+def _enable_wal(conn: sqlite3.Connection) -> None:
+    """Switch to WAL, waiting out other connections doing the same.
+
+    WAL is stored in the file, so only the first connections to a new database
+    really switch it. When they collide, SQLite reports SQLITE_BUSY immediately
+    instead of honouring ``busy_timeout``, so the waiting has to happen here.
+    """
+    deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            # The low byte is the primary code; the rest marks a variant of it.
+            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                raise
+        time.sleep(_WAL_RETRY_INTERVAL_S)
+
+
 def connect() -> sqlite3.Connection:
     """Open a SQLite connection and ensure data directories exist."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -40,8 +65,8 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 5000")
-    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+    _enable_wal(conn)
     # WAL makes synchronous=NORMAL safe (no corruption risk; at worst the last
     # committed transactions are lost on OS crash) and much cheaper on writes —
     # matters for ingest, which inserts thousands of chunk rows per source.
