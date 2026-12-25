@@ -483,3 +483,15 @@ def test_oversized_identifier_column_is_split_not_repeated(tmp_path, monkeypatch
         _nonspace(text.split("說明 = ", 1)[1]) for _, text in result.sections if "說明 = " in text
     )
     assert recovered == _nonspace(essay)
+
+
+def test_split_text_to_budget_keeps_punctuation_of_an_over_long_sentence():
+    # 試算表的長儲存格也走同一個切長句函式，標點同樣不能遺失。
+    from app.ingest import _split_text_to_budget, estimate_embedding_tokens
+
+    text = "申請人須檢附身分證明文件、最近三個月薪資單，風險比 0.69 (0.52, 0.90)；" * 30
+    pieces = _split_text_to_budget("答案：", text, 200)
+
+    assert len(pieces) > 1
+    assert "".join("".join(pieces).split()) == "".join(text.split())
+    assert all(estimate_embedding_tokens("答案：" + piece) <= 200 for piece in pieces)

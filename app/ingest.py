@@ -874,8 +874,14 @@ def _extract_html_with_hidden(path: Path) -> tuple[list[tuple[str, str]], dict[s
 # Known limitation: "Mr. Smith" still splits at "Mr.". Acceptable for POC.
 _SENTENCE_BOUNDARY_RE = re.compile(r"[。！？]+|[.!?](?=\s|$)|\n+")
 # Soft punctuation used as a fallback when a single sentence is longer than
-# the target chunk size. Includes both CJK and Latin commas / semicolons.
-_SOFT_BREAK_RE = re.compile(r"[，、；,;]")
+# the target chunk size. Includes both CJK and Latin commas / semicolons. Each
+# match is a fragment *with* its closing punctuation, so joining the matches
+# gives back the original sentence. For a bracketed numeric range such as
+# "(0.52, 0.90)" the break comes after the closing bracket, not at the comma:
+# half a confidence interval in a citation is as misleading as one without its
+# comma.
+_SOFT_BREAK = r"(?:[；;]|[，、,](?:\s*-?[\d.]{1,12}\+?%?\s*[)）])?)"
+_SOFT_FRAGMENT_RE = re.compile(rf".*?{_SOFT_BREAK}+|.+", re.DOTALL)
 _CJK_RE = re.compile(r"[一-鿿]")
 #: Wider than `_CJK_RE` on purpose. `_CJK_RE` drives chunk *sizing* and stays
 #: ideograph-only so chunk shape does not move; this one drives the token
@@ -1862,30 +1868,28 @@ def _split_long_sentence(sentence: str, target_chars: int) -> list[str]:
     Tries soft punctuation (commas, semicolons) first; if even that leaves
     pieces too large (e.g. a wall of CJK with no internal punctuation), hard
     cuts at target_chars boundaries. Output pieces are <= target_chars.
+
+    Nothing but whitespace at the cuts is dropped: the punctuation stays at the
+    end of the fragment it closes. Chunks are what citations quote, so losing a
+    comma here turned ``(0.52, 0.90)`` into ``(0.52 0.90)`` on screen.
     """
     pieces: list[str] = []
     buf = ""
-    for fragment in _SOFT_BREAK_RE.split(sentence):
-        candidate = buf + fragment
-        if len(candidate) >= target_chars:
-            if buf.strip():
-                pieces.append(buf.strip())
-            buf = fragment
-        else:
-            buf = candidate
-    if buf.strip():
-        pieces.append(buf.strip())
-
-    # Any piece still over budget gets hard-cut. This is the worst case but
-    # ensures we never feed a >>target_chars chunk to the embedding API.
-    final: list[str] = []
-    for piece in pieces:
-        while len(piece) > target_chars:
-            final.append(piece[:target_chars].strip())
-            piece = piece[target_chars:]
-        if piece.strip():
-            final.append(piece.strip())
-    return final
+    for fragment in _SOFT_FRAGMENT_RE.findall(sentence):
+        if len(buf) + len(fragment) <= target_chars:
+            buf += fragment
+            continue
+        pieces.append(buf)
+        buf = fragment
+        # A fragment still over budget gets hard-cut. This is the worst case but
+        # ensures we never feed a >>target_chars chunk to the embedding API. The
+        # remainder stays in `buf` so it joins the next fragment; when only the
+        # closing mark overflows, that avoids a punctuation-only chunk.
+        while len(buf) > target_chars:
+            pieces.append(buf[:target_chars])
+            buf = buf[target_chars:]
+    pieces.append(buf)
+    return [piece.strip() for piece in pieces if piece.strip()]
 
 
 def _section_kind(location: str) -> str:
