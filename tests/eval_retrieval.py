@@ -17,6 +17,13 @@ A "hit" means at least one of the top-k retrieved chunks
   (a) comes from ``expected_filename`` AND
   (b) contains at least ONE substring listed in ``expected_substrings``.
 
+When the same answer also lives in other files, a question may add the optional
+``also_accept``: a list of ``{"filename": ..., "expected_substrings": [...]}``.
+A chunk matching any one of those items counts as a hit too; each item's
+substrings apply only to its own file. The report names the file whenever the
+first hit is not in ``expected_filename``. Questions without the field are scored
+on ``expected_filename`` alone.
+
 ANY-of semantics keeps the eval fair across chunk sizes — smaller chunks
 correctly hold less context per chunk, so requiring ALL substrings would
 penalise good small-chunk retrieval rather than measuring it.
@@ -41,22 +48,53 @@ if str(ROOT) not in sys.path:
 FIXTURES = Path(__file__).parent / "eval_questions.json"
 
 
-def chunk_matches(chunk: dict, expected_filename: str, expected_substrings: list[str]) -> bool:
-    """A chunk hits iff filename matches AND at least one expected substring appears.
-
-    ANY-of (not all-of) keeps the eval chunk-size-agnostic — see module docstring.
-    """
-    if chunk.get("filename") != expected_filename:
-        return False
+def _contains_any(chunk: dict, filename: str, substrings: list[str]) -> bool:
     text = chunk.get("text", "")
-    return any(sub in text for sub in expected_substrings)
+    return chunk.get("filename") == filename and any(sub in text for sub in substrings)
 
 
-def reciprocal_rank(retrieved: list[dict], expected_filename: str, expected_substrings: list[str]) -> float:
-    for rank, chunk in enumerate(retrieved, start=1):
-        if chunk_matches(chunk, expected_filename, expected_substrings):
-            return 1.0 / rank
-    return 0.0
+def chunk_matches(
+    chunk: dict,
+    expected_filename: str,
+    expected_substrings: list[str],
+    also_accept: list[dict] | None = None,
+) -> bool:
+    """A chunk hits iff it is from an accepted file AND contains one of THAT file's substrings.
+
+    ``also_accept`` lists other files holding the same answer, each with its own
+    substrings. ANY-of (not all-of) keeps the eval chunk-size-agnostic — see
+    module docstring.
+    """
+    return _contains_any(chunk, expected_filename, expected_substrings) or any(
+        _contains_any(chunk, item["filename"], item["expected_substrings"]) for item in also_accept or []
+    )
+
+
+def first_hit_rank(
+    retrieved: list[dict],
+    expected_filename: str,
+    expected_substrings: list[str],
+    also_accept: list[dict] | None = None,
+) -> int | None:
+    """1-based rank of the first chunk that hits, or None."""
+    return next(
+        (
+            rank
+            for rank, chunk in enumerate(retrieved, start=1)
+            if chunk_matches(chunk, expected_filename, expected_substrings, also_accept)
+        ),
+        None,
+    )
+
+
+def reciprocal_rank(
+    retrieved: list[dict],
+    expected_filename: str,
+    expected_substrings: list[str],
+    also_accept: list[dict] | None = None,
+) -> float:
+    rank = first_hit_rank(retrieved, expected_filename, expected_substrings, also_accept)
+    return 1.0 / rank if rank else 0.0
 
 
 async def run(
@@ -122,16 +160,21 @@ async def run(
         # retrieve() already caps at 6 (rerank limit); for top_k > 6 we can
         # only score what came back. Note the truncation in the report.
         top = retrieved[:top_k]
-        hit_rank = next(
-            (r for r, c in enumerate(top, start=1)
-             if chunk_matches(c, q["expected_filename"], q["expected_substrings"])),
-            None,
+        hit_rank = first_hit_rank(
+            top, q["expected_filename"], q["expected_substrings"], q.get("also_accept"),
         )
+        hit_file = top[hit_rank - 1]["filename"] if hit_rank else None
         rr = (1.0 / hit_rank) if hit_rank else 0.0
         if hit_rank:
             hits += 1
         rr_sum += rr
-        rows.append({"q": q["q"][:48], "expected": q["expected_filename"][:32], "hit_rank": hit_rank, "rr": rr})
+        rows.append({
+            "q": q["q"][:48],
+            "expected": q["expected_filename"][:32],
+            "hit_rank": hit_rank,
+            "rr": rr,
+            "other_file": hit_file if hit_file != q["expected_filename"] else None,
+        })
 
     print()
     print(f"{'Hit @':>5}  {'1/r':>5}  Question / expected file")
@@ -140,6 +183,8 @@ async def run(
         rank_str = str(r["hit_rank"]) if r["hit_rank"] else "—"
         print(f"{rank_str:>5}  {r['rr']:>5.2f}  {r['q']}")
         print(f"{' ':>5}  {' ':>5}  └── expected: {r['expected']}")
+        if r["other_file"]:
+            print(f"{' ':>5}  {' ':>5}      hit via also_accept: {r['other_file']}")
 
     n = len(questions)
     recall_at_k = hits / n
@@ -148,6 +193,9 @@ async def run(
     print("=" * 80)
     print(f"Recall@{top_k}: {recall_at_k:.1%} ({hits}/{n})")
     print(f"MRR:        {mrr:.3f}")
+    if any(q.get("also_accept") for q in questions):
+        other_hits = sum(1 for r in rows if r["other_file"])
+        print(f"Hits by file: {hits - other_hits} primary, {other_hits} also_accept")
     print("=" * 80)
     return 0
 
