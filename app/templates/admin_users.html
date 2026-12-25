@@ -59,7 +59,7 @@
                   <span class="tag">一般使用者</span>
                 {% endif %}
               </td>
-              <td data-label="Created">{{ u.created_at[:10] }}</td>
+              <td data-label="Created">{{ local_time(u.created_at, 'date') }}</td>
               <td data-label="Actions" class="actions">
                 {% if u.external_identity_count %}
                   <span class="muted small">{{ t("auth.sso_password_managed") }}</span>

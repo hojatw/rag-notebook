@@ -71,6 +71,8 @@ document.addEventListener("htmx:afterSwap", (event) => {
 });
 
 function bindAll(root) {
+  localizeTimes(root);
+  bindLocalMidnightFields(root);
   bindConfirms(root);
   bindWorkspacePaneSwitcher(root);
   bindStreamingAskForms(root);
@@ -83,6 +85,52 @@ function bindAll(root) {
   bindAskFormThinkingBubble(root);
   bindChatInput(root);
   bindCopyButtons(root);
+}
+
+// ---- Timestamps in the viewer's timezone (U18) ------------------------------
+// The server renders UTC (`local_time()` in app/main.py). Text is always derived
+// from the `datetime` attribute, never from the current text, so running this
+// again on the same element cannot shift it twice.
+
+const LOCAL_TIME_FORMATS = {
+  datetime: (p) => `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`,
+  date: (p) => `${p.year}-${p.month}-${p.day}`,
+  time: (p) => `${p.hour}:${p.minute}:${p.second}`,
+  minute: (p) => `${p.month}-${p.day} ${p.hour}:${p.minute}`,
+};
+
+function localizeTimes(root) {
+  root.querySelectorAll("time[data-local-time]").forEach((el) => {
+    const date = new Date(el.getAttribute("datetime"));
+    const format = LOCAL_TIME_FORMATS[el.dataset.localTime];
+    if (format && !Number.isNaN(date.getTime())) {
+      const pad = (n) => String(n).padStart(2, "0");
+      const parts = {
+        year: date.getFullYear(),
+        month: pad(date.getMonth() + 1),
+        day: pad(date.getDate()),
+        hour: pad(date.getHours()),
+        minute: pad(date.getMinutes()),
+        second: pad(date.getSeconds()),
+      };
+      const offset = -date.getTimezoneOffset();
+      const zone = `UTC${offset < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+      el.textContent = format(parts);
+      el.title = `${LOCAL_TIME_FORMATS.datetime(parts)} (${zone})`;
+    }
+    el.dataset.localized = "1";
+  });
+}
+
+// A date filter over localized stamps has to start at the viewer's midnight.
+// The hidden field carries that instant next to the date the viewer picked.
+function bindLocalMidnightFields(root) {
+  bindOnce(root, "input[data-local-midnight-of]", "midnight", (hidden) => {
+    hidden.form.addEventListener("submit", () => {
+      const picked = hidden.form.elements[hidden.dataset.localMidnightOf].value;
+      hidden.value = picked ? new Date(`${picked}T00:00:00`).toISOString() : "";
+    });
+  });
 }
 
 // ---- Mobile workspace pane switcher (U10) --------------------------------

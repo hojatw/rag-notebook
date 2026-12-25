@@ -21,6 +21,9 @@
         mq.addEventListener("change", apply);
       })();
     </script>
+    {# U18: lets the stylesheet hide UTC stamps until app.js has converted them,
+       so they do not flash. Without JavaScript the class never appears. #}
+    <script>document.documentElement.classList.add("js");</script>
     {# i18n (Phase 0): expose client-side strings before the deferred app.js runs. #}
     <script>window.I18N = {{ i18n_js() | tojson }};</script>
     <link rel="stylesheet" href="{{ url_for('static', path='/style.css') }}">

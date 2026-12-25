@@ -214,7 +214,7 @@
           <tbody>
             {% for run in runs %}
               <tr>
-                <td data-label="Run"><strong>#{{ run.id }}</strong><small>{{ run.created_at }}</small></td>
+                <td data-label="Run"><strong>#{{ run.id }}</strong><small>{{ local_time(run.created_at) }}</small></td>
                 <td data-label="{{ t('common.status') }}"><span class="status {{ 'indexed' if run.status == 'succeeded' else 'processing' if run.status in ['queued', 'running'] else 'failed' }}">{{ run_status_labels.get(run.status, run.status) }}</span></td>
                 <td data-label="{{ t('evalr.progress') }}">{{ run.progress_current }} / {{ run.progress_total }}</td>
                 <td data-label="Recall">{{ run.metrics.recall_at_k if run.metrics else "—" }}</td>

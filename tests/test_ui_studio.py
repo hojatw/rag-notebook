@@ -890,7 +890,7 @@ def test_shelf_shows_the_time_so_same_day_entries_differ(monkeypatch, tmp_path):
 
         assert shelf.status_code == 200
         assert "07-25 14:35" in shelf.text
-        assert 'title="2026-07-25 14:35:54"' in shelf.text   # full stamp on hover
+        assert 'title="2026-07-25 14:35:54 UTC"' in shelf.text   # full stamp on hover
 
 
 def test_minutes_stream_sends_progress_then_the_result_fragment(monkeypatch, tmp_path):

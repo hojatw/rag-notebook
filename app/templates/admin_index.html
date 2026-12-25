@@ -33,15 +33,17 @@
     <h2>{{ t('admin.vector_health_heading') }}</h2>
     {% if vector_health.degraded %}
       <div class="{{ 'alert' if vector_health.alerting else 'warn' }}">
-        {{ t('admin.vector_health_degraded',
+        {# `| e` first: format() on Markup keeps the <time> element as HTML. The
+           <span> keeps the sentence one flex item of the alert box. #}
+        <span>{{ (t('admin.vector_health_degraded') | e).format(
               failures=vector_health.consecutive_failures,
-              last_failure=vector_health.last_failure_at or '—') }}
+              last_failure=local_time(vector_health.last_failure_at)) }}</span>
       </div>
       {% if vector_health.last_success_at %}
-        <p class="muted small">{{ t('admin.vector_health_last_success', last_success=vector_health.last_success_at) }}</p>
+        <p class="muted small">{{ (t('admin.vector_health_last_success') | e).format(last_success=local_time(vector_health.last_success_at)) }}</p>
       {% endif %}
     {% elif vector_health.served_any %}
-      <div class="notice">{{ t('admin.vector_health_ok', last_success=vector_health.last_success_at or '—') }}</div>
+      <div class="notice"><span>{{ (t('admin.vector_health_ok') | e).format(last_success=local_time(vector_health.last_success_at)) }}</span></div>
     {% else %}
       <p class="muted small">{{ t('admin.vector_health_idle') }}</p>
     {% endif %}
