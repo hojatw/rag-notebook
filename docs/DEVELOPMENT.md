@@ -219,6 +219,12 @@ settings makes a new connection: run **Test chat model** for it. Until then,
 request construction falls back to the pre-probe temperature and `max_tokens`
 behaviour.
 
+After saving a new connection, also run **檢查模型行為** on the same page. It sends
+12 built-in questions to the saved connection and shows how many replies followed
+the JSON, `[N]` citation and abstain-marker formats. It is never run automatically
+and never blocks questions. Its `[max_tokens].conformance_*` caps should match
+`query_rewrite`, `rerank` and `answer_stream` if those are overridden.
+
 The opt-in image-understanding probe uses a built-in 64×64 solid-colour PNG and
 a constrained `red|green|blue` JSON response. Endpoint/request rejection is
 `failed`; an accepted response that does not prove the expected semantics is

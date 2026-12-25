@@ -110,6 +110,8 @@ Runtime requests use those parameter capabilities only when a stored result's
 fingerprint matches the active chat settings. Results are kept for the five most
 recently tested chat connections, so switching back to a tested host needs no
 retest; run **Test chat model** for a new host or after changing its settings.
+A separate **檢查模型行為** button checks whether the saved chat model follows the
+JSON, citation and refusal formats the app relies on (12 built-in questions).
 Diagnostics store compact status metadata only, not
 raw prompts, model output, API keys, or raw provider payloads.
 
