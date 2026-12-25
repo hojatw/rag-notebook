@@ -106,9 +106,11 @@ The chat card provides `auto`, provider-default, and fixed effort policies; a
 fixed value cannot be saved until the current endpoint probe accepts that exact
 value. An accepted image request with an ambiguous semantic result is reported
 as inconclusive rather than as an endpoint failure.
-Runtime requests use those parameter capabilities only while the diagnostic
-fingerprint matches the active settings, so run **Test chat model** again after
-changing either connection. Diagnostics store compact status metadata only, not
+Runtime requests use those parameter capabilities only when a stored result's
+fingerprint matches the active chat settings. Results are kept for the five most
+recently tested chat connections, so switching back to a tested host needs no
+retest; run **Test chat model** for a new host or after changing its settings.
+Diagnostics store compact status metadata only, not
 raw prompts, model output, API keys, or raw provider payloads.
 
 Future image-source support is gated on these diagnostics: image uploads should
