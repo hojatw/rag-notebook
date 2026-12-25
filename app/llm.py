@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 import hashlib
+import html
 import json
 import logging
 import random
@@ -526,13 +527,28 @@ def get_http_client() -> httpx.AsyncClient:
     return _http_client
 
 
-# How much of a provider's error must match what we sent before it counts as an
-# echo of it. Long enough that ordinary error wording ("maximum context length")
-# is not mistaken for document text; CJK carries more per character.
-_ECHO_WINDOW_CHARS = 16
-_ECHO_WINDOW_CJK_CHARS = 6
+# How much of a provider's error must match what we sent, counted in letters and
+# digits only, before it is treated as an echo. Long enough that ordinary error
+# wording is not mistaken for document text; CJK carries more per character.
+_ECHO_WINDOW = 14
+_ECHO_WINDOW_CJK = 4
+_ECHO_SHORT_LINE_MIN = 4
+_ECHO_LOOKAHEAD_CHARS = 100
 _CJK_RUN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]+")
 _ECHO_REDACTED = "[redacted]"
+
+
+def _unescape_echo(text: str) -> str:
+    """Undo JSON/repr/HTML escaping at any nesting depth, well-formed or not."""
+    text = re.sub(r"\\+u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text)
+    text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")  # join surrogate pairs
+    return re.sub(r"\\+", "", re.sub(r"\\+[nrt]", " ", html.unescape(text)))
+
+
+def _letters_and_digits(text: str) -> tuple[str, list[int]]:
+    """``text`` reduced to what survives re-quoting, plus each character's position in it."""
+    kept = [(char.lower()[0], index) for index, char in enumerate(text) if char.isalnum()]
+    return "".join(char for char, _ in kept), [index for _, index in kept]
 
 
 def _sent_texts(request: httpx.Request) -> list[str]:
@@ -549,39 +565,61 @@ def _sent_texts(request: httpx.Request) -> list[str]:
         content = message.get("content")
         parts = content if isinstance(content, list) else [content]
         texts += [part.get("text") if isinstance(part, dict) else part for part in parts]
-    return [" ".join(text.split()) for text in texts if isinstance(text, str)]
+    return [text for text in texts if isinstance(text, str)]
 
 
 def _redact_request_echo(body: str, request: httpx.Request, limit: int) -> str:
-    """Drop our API key and any text we sent from a provider's error body.
+    """First ``limit`` characters of a provider's error, minus what we sent.
 
     Some servers quote the rejected request back. The snippet ends up in the log
     files and in ``sources.error``, neither of which may hold document text,
     prompts or keys (O2). The provider's own wording is what an operator needs,
     and it stays.
+
+    Matching ignores case, punctuation and escaping. It is still matching: a
+    single short Latin word is left alone, because redacting every "error" or
+    "input" that also occurs in a document would make the message useless.
     """
-    try:  # decode \uXXXX escapes, or echoed Chinese would not be recognised
-        body = json.dumps(json.loads(body), ensure_ascii=False)
-    except ValueError:
-        pass
-    body = " ".join(re.sub(r"\\[nrt]", " ", body).replace('\\"', '"').split())
+    # An escaped character takes up to ~20; the rest of a huge body is never shown.
+    body = _unescape_echo(body[: (limit + _ECHO_LOOKAHEAD_CHARS) * 20])
     for header in ("authorization", "api-key"):
         key = request.headers.get(header, "").removeprefix("Bearer ").strip()
-        if key:
+        if len(key) >= 8:
             body = body.replace(key, _ECHO_REDACTED)
-    # Look one window past the limit so an echo cut off there is still seen.
-    body = body[: limit + _ECHO_WINDOW_CHARS]
-    echoed = bytearray(len(body))
+        elif key:  # a dummy key such as "test" must not eat parts of other words
+            body = re.sub(rf"(?<!\w){re.escape(key)}(?!\w)", _ECHO_REDACTED, body)
+    # Model output, which some providers return when it fails their JSON check.
+    body = re.sub(r'"failed_generation".*', f'"failed_generation": {_ECHO_REDACTED}', body, flags=re.S)
+    body = " ".join(body.split())[: limit + _ECHO_LOOKAHEAD_CHARS]
+
     texts = _sent_texts(request)
-    for size, cjk_only in ((_ECHO_WINDOW_CHARS, False), (_ECHO_WINDOW_CJK_CHARS, True)):
-        for start in range(len(body) - size + 1):
-            window = body[start : start + size]
-            if cjk_only and not _CJK_RUN_RE.fullmatch(window):
-                continue
-            if any(window in text for text in texts):
-                echoed[start : start + size] = b"\x01" * size
+    sent = "\n".join(_letters_and_digits(_unescape_echo(text))[0] for text in texts)
+    letters, positions = _letters_and_digits(body)
+    echoed = bytearray(len(body))
+
+    def mark(start: int, size: int) -> None:
+        first, last = positions[start], positions[start + size - 1] + 1
+        echoed[first:last] = b"\x01" * (last - first)
+
+    for size, cjk_only in ((_ECHO_WINDOW, False), (_ECHO_WINDOW_CJK, True)):
+        for start in range(len(letters) - size + 1):
+            window = letters[start : start + size]
+            if (not cjk_only or _CJK_RUN_RE.fullmatch(window)) and window in sent:
+                mark(start, size)
+    # Lines too short for a window: names, ids, amounts, one-cell rows.
+    for line in {line.strip() for text in texts for line in text.splitlines()}:
+        short = _letters_and_digits(_unescape_echo(line))[0]
+        if not _ECHO_SHORT_LINE_MIN <= len(short) < _ECHO_WINDOW:
+            continue
+        if short.isascii() and short.isalpha() and len(line.split()) == 1:
+            continue
+        start = letters.find(short)
+        while start >= 0:
+            mark(start, len(short))
+            start = letters.find(short, start + 1)
+
     kept: list[str] = []
-    for index, char in enumerate(body):
+    for index, char in enumerate(body[:limit]):
         if not echoed[index]:
             kept.append(char)
         elif index == 0 or not echoed[index - 1]:
@@ -617,8 +655,8 @@ def _attach_response_detail(exc: httpx.HTTPStatusError) -> str:
     if not raw:
         return ""
     body = _redact_request_echo(raw, exc.request, limit)
-    if len(raw) > limit or len(body) > limit:
-        body = body[:limit] + "\u2026"
+    if len(raw) > limit:
+        body += "\u2026"
     # Replace httpx's two-line message rather than appending to it: `sources.error`
     # is capped at 500 characters, and its boilerplate MDN link would crowd out
     # the part a human needs.

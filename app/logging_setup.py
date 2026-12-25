@@ -37,6 +37,7 @@ WORKER_ID_PLACEHOLDER = "{worker_id}"
 
 _LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
 _LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+_LEVEL_ALIASES = {"WARN": "WARNING", "FATAL": "CRITICAL"}
 # No dots or slashes: an id can neither leave the log directory nor imitate a
 # rotated backup's ".1" suffix.
 _WORKER_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
@@ -74,7 +75,7 @@ def resolve_level(environ: Mapping[str, str]) -> tuple[str, str | None]:
     a verbosity setting should not take the service down.
     """
     raw = _value(environ, "NOTEBOOKLM_LOG_LEVEL", DEFAULT_LEVEL)
-    level = raw.upper()
+    level = _LEVEL_ALIASES.get(raw.upper(), raw.upper())
     return (level, None) if level in _LEVELS else (DEFAULT_LEVEL, raw)
 
 

@@ -102,6 +102,11 @@ def test_unknown_level_falls_back_to_info_and_says_so(tmp_path, root_logger):
     assert "log_level_invalid value='verbose' fallback=INFO" in (tmp_path / "worker-worker01.log").read_text()
 
 
+def test_level_aliases_keep_working():
+    assert worker_log_settings({"NOTEBOOKLM_LOG_LEVEL": "warn"}).level == "WARNING"
+    assert web_log_settings({"NOTEBOOKLM_LOG_LEVEL": "FATAL"}).level == "CRITICAL"
+
+
 # --- handlers -------------------------------------------------------------------
 
 
