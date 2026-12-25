@@ -233,6 +233,29 @@ def test_html_strips_script_style_and_hidden_elements(tmp_path):
     assert "HIDDEN_STYLE_CONTENT" not in text
 
 
+@pytest.mark.parametrize(
+    "hidden_block",
+    [
+        # 外層移除後，內層同樣帶 style：曾讓整份網頁匯入失敗。
+        '<div style="display:none">HIDDEN_OUTER<p style="color:red">HIDDEN_INNER</p></div>',
+        '<div style="display:none"><p style="display: none">HIDDEN_INNER</p></div>',
+        # 其他先移除再走訪的迴圈，遇到巢狀元素也要能走完。
+        "<div hidden>HIDDEN_OUTER<p hidden>HIDDEN_INNER</p></div>",
+        "<template>HIDDEN_OUTER<noscript>HIDDEN_INNER</noscript></template>",
+    ],
+    ids=["style-in-display-none", "display-none-twice", "hidden-twice", "noise-tags"],
+)
+def test_html_nested_hidden_elements_keep_visible_body(tmp_path, hidden_block):
+    path = _write_html(
+        tmp_path,
+        f"<html><body><p>前段正文</p>{hidden_block}"
+        '<p style="color:blue">後段正文</p></body></html>',
+    )
+    text = extract_sections(path).sections[0][1]
+    # 完整比對：可見正文前後都在，而且沒有多出任何隱藏文字。
+    assert text.split() == ["前段正文", "後段正文"]
+
+
 def test_html_keeps_visible_table_content(tmp_path):
     """get_text() walks tables — we want to make sure adding our noise
     filters didn't break the normal happy path."""
