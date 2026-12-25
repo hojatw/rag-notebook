@@ -116,6 +116,13 @@
         {%- for channel, chars in hidden_text.items() %}{% if not loop.first %} · {% endif %}{{ t('diag.hidden_channel_' ~ channel, chars=chars) }}{% endfor %}
       </p>
     {% endif %}
+    {# Q1-12: variant ideographs standardised at ingest, so a reader comparing
+       with the original file knows why the characters differ. #}
+    {% if source.diagnostics.details and source.diagnostics.details.cjk_variants_normalized %}
+      <p class="muted small">
+        {{ t('diag.cjk_variants') }}：{{ t('diag.cjk_variants_stats', count=source.diagnostics.details.cjk_variants_normalized) }}
+      </p>
+    {% endif %}
     {% if source.diagnostics.details and source.diagnostics.details.encoding %}
       <p class="muted small">
         {{ t('diag.csv_encoding') }}：{{ source.diagnostics.details.encoding.encoding }}

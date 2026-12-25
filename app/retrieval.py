@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from . import i18n
+from .cjk_variants import normalize_cjk_variants
 from .config import config
 from .db import connect, dumps, loads
 from .llm import (
@@ -126,6 +127,9 @@ async def retrieve(
     if user_id is not None and not source_ids:
         logger.warning("retrieve_refused_unscoped user_id=%s — caller passed no source_ids", user_id)
         return []
+    # Indexed text is standardised at ingest, so a question pasted out of a PDF
+    # viewer has to be standardised too or it cannot match.
+    question, _ = normalize_cjk_variants(question)
     started = time.perf_counter()
     p = resolve_retrieval_params(params)
     pool_size = int(p["candidate_pool_size"])
