@@ -211,10 +211,13 @@ or `max`) rather than probing the whole provider-specific vocabulary. Saving
 fixed mode is rejected until that exact value succeeded and the stored settings
 fingerprint matches the candidate configuration; the app never infers support
 from a model name. An inconclusive, failed, missing, or stale probe omits effort.
-Changing either chat or embedding connection settings or the effort policy
-invalidates the conservative shared fingerprint, so run **Test chat model**
-again after any settings change. Until then, request construction falls back to
-the pre-probe temperature and `max_tokens` behaviour.
+Results are stored per chat connection, keyed by a fingerprint of the chat
+settings and the effort policy (embedding settings are not part of it). The five
+most recently tested connections are kept and the active one is never dropped,
+so switching back to a tested host needs no retest. Changing any of those chat
+settings makes a new connection: run **Test chat model** for it. Until then,
+request construction falls back to the pre-probe temperature and `max_tokens`
+behaviour.
 
 The opt-in image-understanding probe uses a built-in 64×64 solid-colour PNG and
 a constrained `red|green|blue` JSON response. Endpoint/request rejection is

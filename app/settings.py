@@ -24,8 +24,10 @@ from .db import (
     loads,
 )
 from .llm import (
+    CHAT_DIAGNOSTICS_BY_CONNECTION,
     REASONING_EFFORT_MODES,
     REASONING_EFFORT_VALUES,
+    chat_diagnostic_for,
     chat_sampling_support,
     chat_settings,
     chat_settings_fingerprint,
@@ -86,6 +88,22 @@ def _ingest_view(*, submitted: dict[str, str] | None = None) -> dict[str, Any]:
     }
 
 
+def _chat_diagnostics_view(*, just_tested: bool) -> dict[str, Any]:
+    """What the chat card shows: the saved connection's own result, and, right
+    after a test, the tested one when it is a different connection.
+
+    Loads the decrypted row instead of taking the caller's display copy: that one
+    has the API key blanked, and whether a key is set is part of the fingerprint.
+    Only stored results leave this function, never the row.
+    """
+    with connect() as conn:
+        active = load_llm_settings(conn) or {}
+    tested = (active.get("diagnostics") or {}).get("chat") if just_tested else None
+    if isinstance(tested, dict) and tested.get("settings_fingerprint") == chat_settings_fingerprint(active):
+        tested = None
+    return {"active": chat_diagnostic_for(active), "tested_unsaved": tested}
+
+
 def _settings_context(
     user: dict,
     settings: dict[str, Any],
@@ -109,6 +127,7 @@ def _settings_context(
         # Which card the notice belongs to, so the message lands next to the
         # result the admin is looking at instead of at the top of the page.
         "diagnostic_kind": diagnostic_kind,
+        "chat_diagnostics": _chat_diagnostics_view(just_tested=diagnostic_kind == "chat"),
         "active_tab": active_tab,
         "diagnostic_status_labels": {
             "succeeded": i18n.t("settings.status_succeeded"),
@@ -340,6 +359,38 @@ def audit_diagnostic_metadata(result: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in metadata.items() if value not in (None, "")}
 
 
+#: How many chat connections keep their probe result. Two hosts are in normal
+#: use; the rest is room for candidates and changed sampling settings, each of
+#: which is a connection of its own to the fingerprint.
+CHAT_DIAGNOSTICS_KEPT = 5
+
+
+def _chat_results_by_connection(
+    diagnostics: dict[str, Any], result: dict[str, Any], *, active_fingerprint: str
+) -> dict[str, Any]:
+    """Add one result, keeping the most recently tested connections, oldest first.
+
+    The connection in use is never evicted: testing candidates must not switch
+    the live one back to unprobed defaults.
+    """
+    stored = diagnostics.get(CHAT_DIAGNOSTICS_BY_CONNECTION)
+    kept = dict(stored) if isinstance(stored, dict) else {}
+    # The slot about to be overwritten may hold the only copy of a result, when
+    # it was written by a version that had nothing but that slot.
+    previous = diagnostics.get("chat")
+    for item in (previous, result):
+        fingerprint = item.get("settings_fingerprint") if isinstance(item, dict) else None
+        if fingerprint:
+            kept.pop(fingerprint, None)
+            kept[fingerprint] = item
+    for fingerprint in list(kept):
+        if len(kept) <= CHAT_DIAGNOSTICS_KEPT:
+            break
+        if fingerprint != active_fingerprint:
+            del kept[fingerprint]
+    return kept
+
+
 def store_llm_diagnostic(kind: str, result: dict[str, Any]) -> dict[str, Any]:
     with connect() as conn:
         row = conn.execute("SELECT diagnostics_json FROM llm_settings WHERE id = 1").fetchone()
@@ -349,6 +400,13 @@ def store_llm_diagnostic(kind: str, result: dict[str, Any]) -> dict[str, Any]:
             diagnostics = {}
         if not isinstance(diagnostics, dict):
             diagnostics = {}
+        if kind == "chat":
+            diagnostics[CHAT_DIAGNOSTICS_BY_CONNECTION] = _chat_results_by_connection(
+                diagnostics, result,
+                active_fingerprint=chat_settings_fingerprint(load_llm_settings(conn) or {}),
+            )
+        # For chat this is the latest test of any connection. Still written so a
+        # rollback to a version that knows only this slot keeps working.
         diagnostics[kind] = result
         conn.execute("UPDATE llm_settings SET diagnostics_json = ? WHERE id = 1", (dumps(diagnostics),))
         return load_llm_settings_for_display(conn)
