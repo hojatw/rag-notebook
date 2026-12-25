@@ -287,3 +287,54 @@ json.decoder.JSONDecodeError: Expecting ',' delimiter: line 7 column 24
   品質。用評測工作台跑同一組題目、開關各一次，比較頁的「LLM 設定差異」會顯示這次
   差在哪裡。容錯解析在開啟後仍然保留，是互補而非取代。
 - 看到 `Unterminated string` 時不要套用本則，那是輸出上限太緊，見上表。
+
+## 6. Mac 上的 Docker 測試環境：從主機端讀資料庫，worker 反覆重啟
+
+**發生**：2026-12-25，在 Mac（Colima，virtiofs 共用資料夾）上實測 `0.12.0`
+（`7144c7d`）的 Docker 映像時。客戶的 Linux 主機未實測；舊版也沒有做同樣的測試。
+
+**症狀**
+
+- 容器還在執行時，從 macOS 終端機用 `sqlite3` 開 `data/app.sqlite3`，即使只下
+  `SELECT`，worker 也在一秒內當掉，由 Docker 反覆重新啟動。
+- 網頁照常能登入、問答，`app` 容器沒有錯誤；但 worker 沒起來的期間，新上傳的來源
+  不會被索引。
+
+**log 字串**（`logs/worker-worker01.log`）
+
+```text
+ERROR [notebooklm] ingest_worker_crashed worker_id=worker01
+sqlite3.OperationalError: disk I/O error
+```
+
+**根因**：資料庫使用 WAL 模式，所有連線要共用 `app.sqlite3-shm` 這塊共享記憶體，
+前提是它們在同一個作業系統核心上。Mac 的容器跑在虛擬機裡，主機與容器是兩個核心，
+只透過共用資料夾看到同一批檔案。機制是依 WAL 的限制推斷的，觸發條件則有對照測試：
+
+| 情境 | worker 當機次數 |
+|---|---|
+| Mac 共用資料夾，沒有從主機讀 | 0 |
+| Mac 共用資料夾，從 macOS 用 `sqlite3` 讀 | 3（第一次讀取後立即發生） |
+| Linux 原生磁碟（Docker volume），從另一個容器讀 6 次 | 0 |
+
+**處理**
+
+1. 停止從主機端讀取，關掉還開著資料庫的 `sqlite3` 或圖形工具。
+2. 兩次實測中，worker 都在 Docker 自動重啟後自行恢復（一次數秒、一次約兩分半）。
+   用 `docker compose ps` 確認 worker 回到 `healthy`；沒有恢復就執行
+   `docker compose restart app worker`。
+3. 之後的登入、來源清單與問答都正常，沒有看到資料遺失；但當時沒有另外跑
+   `PRAGMA integrity_check`。
+
+**預防**
+
+- 在 Mac 上要查執行中的資料庫，改在容器裡查：
+
+  ```bash
+  docker compose exec app python -c "import sqlite3; print(sqlite3.connect('/app/data/app.sqlite3').execute('SELECT id, status, error FROM sources').fetchall())"
+  ```
+
+- 其他文件裡直接執行 `sqlite3 data/app.sqlite3` 的範例，在 Mac 上搭配 Docker 時，
+  要先 `docker compose stop app worker` 再執行。不用 Docker、直接在本機跑時不受影響。
+- 看到 `disk I/O error` 但沒有人從主機端讀過資料庫時，不要套用本則；先檢查磁碟空間
+  與硬體。
