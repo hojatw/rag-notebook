@@ -12,6 +12,7 @@ import json
 import re
 
 import httpx
+import pytest
 
 from tests.ui_helpers import TestClient, _fresh_app, _login, _seed_indexed_source, _seed_notebook
 
@@ -1329,6 +1330,101 @@ def test_settings_fixed_reasoning_effort_round_trips_real_probe_contract(monkeyp
         "medium",
         "high",
     ]
+
+
+def _run_real_chat_probe(monkeypatch, tmp_path, *, window_tokens, structured_shape):
+    """按一次「測試對話模型」，只替換 HTTP 層；探測、壓縮、存檔、讀回都是正式程式。"""
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    import app.llm as llm
+
+    async def fake_post(url, headers, payload, timeout, **kwargs):
+        def reject(message):
+            raise httpx.HTTPStatusError(
+                message,
+                request=httpx.Request("POST", url),
+                response=httpx.Response(400, text=message),
+            )
+
+        if window_tokens and llm.CHAT_WINDOW_PROBE_TEXT in payload["messages"][-1]["content"]:
+            reject(f"This model's maximum context length is {window_tokens} tokens.")
+        sent_shape = next((key for key in ("response_format", "guided_json") if key in payload), "")
+        if sent_shape and sent_shape != structured_shape:
+            reject(f"unknown field {sent_shape}")
+        content = '["ok"]' if sent_shape else '{"ok": true, "label": "pong"}'
+        return {"choices": [{"message": {"content": content}}]}
+
+    async def fake_stream_probe(settings, **kwargs):
+        return {"status": "succeeded", "latency_ms": 1.0}
+
+    monkeypatch.setattr(llm, "_post_json_with_retry", fake_post)
+    monkeypatch.setattr(llm, "_probe_chat_stream", fake_stream_probe)
+    form = {
+        "provider": "openai_compatible",
+        "base_url": "http://model/v1",
+        "chat_model": "chat-candidate",
+        "embedding_model": "",
+    }
+    return main, db, llm, form
+
+
+def _stored_llm_settings(db):
+    with db.connect() as conn:
+        return db.load_llm_settings(conn)
+
+
+def test_a_probed_chat_window_survives_storage_and_becomes_the_budget(monkeypatch, tmp_path):
+    main, db, llm, form = _run_real_chat_probe(
+        monkeypatch, tmp_path, window_tokens=4096, structured_shape="",
+    )
+    with TestClient(main.app) as client:
+        _login(client)
+        assert client.post("/settings/test-chat", data=form).status_code == 200
+        assert client.post("/settings", data=form).status_code == 200
+
+    assert llm.chat_window_budget(_stored_llm_settings(db)) == 4096
+
+
+def test_an_accepted_window_probe_is_stored_as_a_floor_and_never_becomes_a_budget(monkeypatch, tmp_path):
+    main, db, llm, form = _run_real_chat_probe(
+        monkeypatch, tmp_path, window_tokens=None, structured_shape="",
+    )
+    with TestClient(main.app) as client:
+        _login(client)
+        assert client.post("/settings/test-chat", data=form).status_code == 200
+        assert client.post("/settings", data=form).status_code == 200
+
+    stored = _stored_llm_settings(db)
+    window = stored["diagnostics"]["chat"]["capabilities"]["context_window"]
+    assert window["bound"] == "at_least"
+    assert window["max_input_tokens"] > 0
+    assert llm.chat_window_budget(stored) == 0
+
+
+@pytest.mark.parametrize("shape", ["response_format", "guided_json"])
+def test_a_probed_structured_output_shape_can_be_enabled_and_reaches_the_request(monkeypatch, tmp_path, shape):
+    main, db, llm, form = _run_real_chat_probe(
+        monkeypatch, tmp_path, window_tokens=None, structured_shape=shape,
+    )
+    enabled = {**form, "structured_output_enabled": "1"}
+    with TestClient(main.app) as client:
+        _login(client)
+        assert client.post("/settings", data=enabled).status_code == 400, "沒探測過就不能開啟"
+        assert client.post("/settings/test-chat", data=form).status_code == 200
+        assert client.post("/settings", data=enabled).status_code == 200
+
+    request = llm.build_chat_request(_stored_llm_settings(db), "候選", "只回 JSON", call_type="rerank")
+    assert shape in request["json"]
+
+
+def test_an_endpoint_without_structured_output_still_cannot_enable_it(monkeypatch, tmp_path):
+    main, db, _llm, form = _run_real_chat_probe(
+        monkeypatch, tmp_path, window_tokens=None, structured_shape="",
+    )
+    with TestClient(main.app) as client:
+        _login(client)
+        assert client.post("/settings/test-chat", data=form).status_code == 200
+        blocked = client.post("/settings", data={**form, "structured_output_enabled": "1"})
+    assert blocked.status_code == 400
 
 
 def _seed_eval_notebook(db):
