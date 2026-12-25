@@ -298,6 +298,16 @@ def compact_diagnostic_capabilities(capabilities: dict[str, Any]) -> dict[str, A
         # and build_chat_request reads it back, so it must survive compaction.
         if "field" in value:
             item["field"] = str(value.get("field") or "")[:40]
+        # Read back by `llm.structured_output_shape` and `llm.chat_window_budget`
+        # under exactly these names. Dropping one does not fail: the reader falls
+        # back to "not supported" / "unknown", so the feature is just silently off.
+        if "shape" in value:
+            item["shape"] = str(value.get("shape") or "")[:40]
+        if "bound" in value:
+            item["bound"] = str(value.get("bound") or "")[:16]
+        if "max_input_tokens" in value:
+            tokens = value.get("max_input_tokens")
+            item["max_input_tokens"] = int(tokens) if tokens is not None else None
         if "supported_values" in value:
             raw_values = value.get("supported_values")
             item["supported_values"] = [

@@ -659,7 +659,7 @@ def _stream_fixture(monkeypatch, tmp_path, *, deltas, gate_chars=0, window_token
     return main, db
 
 
-def _post_stream(main, db):
+def _post_stream(main, db, route="ask-stream"):
     with TestClient(main.app) as client:
         _login(client)
         user, notebook_id = _seed_notebook(db)
@@ -671,7 +671,7 @@ def _post_stream(main, db):
                 (db.encrypt_for_storage("sk-test"),),
             )
         resp = client.post(
-            f"/notebooks/{notebook_id}/chat/ask-stream",
+            f"/notebooks/{notebook_id}/chat/{route}",
             data={"question": "營收成長多少？", "conversation_id": ""},
         )
     assert resp.status_code == 200
@@ -812,6 +812,28 @@ def test_stream_records_how_many_chunks_were_dropped_for_the_context_window(monk
     _answer, _citations, metadata = _last_assistant(db)
     assert metadata["dropped_chunks"] > 0
     assert metadata["outcome"] == "answered"
+
+
+@pytest.mark.parametrize("route", ["ask", "ask-stream"])
+@pytest.mark.parametrize("answer_text", ["回答 [1]，另見 [8]", "沒有標示引用的回答"])
+def test_citations_never_list_chunks_dropped_for_the_context_window(monkeypatch, tmp_path, route, answer_text):
+    """被裁掉的段落沒有送進 prompt，不能列為來源，不論回答有沒有標編號。"""
+    main, db = _stream_fixture(
+        monkeypatch, tmp_path, deltas=[answer_text], window_tokens=2000, chunk_count=8,
+    )
+
+    async def fake_completion(settings, user_prompt, system_prompt, *args, **kwargs):
+        return answer_text
+
+    monkeypatch.setitem(main.generate_answer_stream.__globals__, "chat_completion", fake_completion)
+    _post_stream(main, db, route=route)
+
+    answer, citations, metadata = _last_assistant(db)
+    assert answer == answer_text
+    kept = 8 - metadata["dropped_chunks"]
+    assert 0 < kept < 8
+    expected = [1] if "[1]" in answer_text else list(range(1, kept + 1))
+    assert [c["index"] for c in citations] == expected
 
 
 def test_stream_reports_no_dropped_chunks_when_everything_fits(monkeypatch, tmp_path):

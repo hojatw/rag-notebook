@@ -4162,9 +4162,22 @@ async def _answer_question(
         metadata["dropped_chunks"] = int(answer_state["dropped_chunks"])
     metadata["generation_ms"] = round((time.perf_counter() - generate_started) * 1000, 1)
     metadata["answer_chars"] = len(answer)
-    citations = [] if result.abstained else _referenced_citations(answer, retrieved)
+    citations = [] if result.abstained else _referenced_citations(
+        answer, _prompted_chunks(retrieved, answer_state)
+    )
     metadata["outcome"] = "abstained" if result.abstained else "answered"
     return answer, citations, metadata
+
+
+def _prompted_chunks(retrieved: list[dict], result_state: dict[str, Any]) -> list[dict]:
+    """The chunks the answer prompt actually carried.
+
+    `fit_answer_chunks` drops from the tail when the prompt would not fit the
+    measured window. A dropped chunk was never read by the model, so it must not
+    be offered as a source for the answer.
+    """
+    dropped = int(result_state.get("dropped_chunks") or 0)
+    return retrieved[: len(retrieved) - dropped]
 
 
 def _referenced_citations(answer: str, retrieved: list[dict]) -> list[dict]:
@@ -4480,7 +4493,9 @@ async def ask_stream(
                     if abstained:
                         answer = i18n.t("chat.abstain")
                     metadata["answer_chars"] = len(answer)
-                    citations = [] if abstained else _referenced_citations(answer, retrieved)
+                    citations = [] if abstained else _referenced_citations(
+                        answer, _prompted_chunks(retrieved, result_state)
+                    )
                     metadata["outcome"] = "abstained" if abstained else "answered"
 
             assistant_message_id = await asyncio.to_thread(
