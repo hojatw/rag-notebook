@@ -762,6 +762,33 @@ def test_source_preview_shows_detected_heading_structure(monkeypatch, tmp_path):
         preview = client.get(f"/notebooks/{nb_id}/sources/{source_id}/preview")
         assert preview.status_code == 200
         assert "文件結構：作者標記的大綱 · 偵測到 3 個標題 · 2 層" in preview.text
+        assert "只是推測" not in preview.text
+
+
+@pytest.mark.parametrize(("tier", "label"), [("numbering", "編號樣式"), ("toc_page", "解析目錄頁")])
+def test_source_preview_marks_guessed_heading_structure(monkeypatch, tmp_path, tier, label):
+    """推測的標題只留在診斷，面板要講明不會用來標章節；`none` 沒有東西可推測，不加註。"""
+    main, db = _fresh_app(monkeypatch, tmp_path)
+    with TestClient(main.app) as client:
+        _login(client)
+        nb_id, _msg_id = _make_notebook(db)
+
+        def preview(structure_tier, headings):
+            structure = {"tier": structure_tier, "headings": headings, "levels": 2, "toc_pages": []}
+            diagnostics = {"extractor": "python_docx", "notes": [], "warnings": [], "details": {"structure": structure}}
+            with db.connect() as conn:
+                user_id = conn.execute("SELECT id FROM users WHERE username = 'admin'").fetchone()["id"]
+                source_id = conn.execute(
+                    "INSERT INTO sources (user_id, notebook_id, filename, stored_path, status, diagnostics_json) "
+                    "VALUES (?, ?, 'minutes.docx', 'x', 'indexed', ?)",
+                    (user_id, nb_id, json.dumps(diagnostics)),
+                ).lastrowid
+            return client.get(f"/notebooks/{nb_id}/sources/{source_id}/preview").text
+
+        page = preview(tier, 4)
+        assert f"文件結構：{label} · 偵測到 4 個標題 · 2 層" in page
+        assert "只是推測，不會用來標示章節" in page
+        assert "只是推測" not in preview("none", 0)
 
 
 def _ingest_text_source(main, db, monkeypatch, tmp_path, nb_id, filename, text):

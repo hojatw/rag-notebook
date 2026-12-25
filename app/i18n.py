@@ -177,6 +177,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "diag.structure_tier_outline": "作者標記的大綱",
         "diag.structure_tier_toc_page": "解析目錄頁",
         "diag.structure_tier_numbering": "編號樣式",
+        "diag.structure_guess": "只是推測，不會用來標示章節",
         "diag.structure_none": "沒有偵測到可用的標題結構（引用位置維持頁碼／段落）",
         "diag.csv_encoding": "CSV 編碼",
         "diag.csv_delimiter": "分隔符號",

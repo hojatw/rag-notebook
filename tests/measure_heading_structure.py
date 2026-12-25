@@ -89,7 +89,7 @@ def measure(path: Path) -> dict:
     result = extract_sections(path)
     sections = result.sections
     structure = detect_structure(path, sections)
-    tier, titles = structure.tier, [h.title for h in structure.headings]
+    tier, titles = structure.tier, [h.title for h in structure.detected_headings]
     chunks = chunk_sections(sections)
     straddle, toc_like = straddling_chunks(chunks, titles) if titles else (0, 0)
     return {
