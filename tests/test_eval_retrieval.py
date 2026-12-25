@@ -82,6 +82,10 @@ def _run_eval(monkeypatch, tmp_path, questions: list[dict], results: dict[str, l
     async def fake_retrieve(question, *args, **kwargs):
         return results[question]
 
+    # 一定要在替換 app.db 之前載入 app.main：它會連帶載入各模組，而那些模組的
+    # `from .db import connect` 若在替換期間才執行，會一直綁著假連線，汙染後面的測試。
+    import app.main  # noqa: F401
+
     monkeypatch.setattr("app.db.connect", fake_connect)
     monkeypatch.setattr("app.db.load_llm_settings", lambda _conn: {"embedding_model": "fake"})
     monkeypatch.setattr("app.main.retrieve", fake_retrieve)
