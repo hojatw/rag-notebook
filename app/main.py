@@ -49,7 +49,7 @@ from .domain_policy import (
     update_domain_hint,
 )
 from . import feedback as feedback_lib
-from .governance import CITATION_MARKER_RE, record_ai_safety_events
+from .governance import CITE_UNUSABLE_STATES, CITE_VALID, citation_state, cited_indexes, record_ai_safety_events
 from .ingest import supported, upload_limit_for
 from .jobs import enqueue_source
 from .worker import run_worker_loop
@@ -347,6 +347,8 @@ SAVABLE_NOTE_KINDS = tuple(k for k in NOTE_KINDS if k != "pinned")
 # site of _notes_section.html gets the canonical order without threading it
 # through five call sites.
 templates.env.globals["note_kind_order"] = NOTE_KINDS
+# Which `metadata.cite_state` values get the "no usable citation" notice.
+templates.env.globals["cite_unusable_states"] = CITE_UNUSABLE_STATES
 # E3a feedback vocabulary. Registered as globals so the fragment and the admin
 # page read the same lists from `app/feedback.py` instead of each template
 # spelling the values out — the writer/reader drift AGENTS.md warns about.
@@ -4162,9 +4164,9 @@ async def _answer_question(
         metadata["dropped_chunks"] = int(answer_state["dropped_chunks"])
     metadata["generation_ms"] = round((time.perf_counter() - generate_started) * 1000, 1)
     metadata["answer_chars"] = len(answer)
-    citations = [] if result.abstained else _referenced_citations(
-        answer, _prompted_chunks(retrieved, answer_state)
-    )
+    citations: list[dict] = []
+    if not result.abstained:
+        citations, metadata["cite_state"] = _answer_citations(answer, _prompted_chunks(retrieved, answer_state))
     metadata["outcome"] = "abstained" if result.abstained else "answered"
     return answer, citations, metadata
 
@@ -4180,10 +4182,19 @@ def _prompted_chunks(retrieved: list[dict], result_state: dict[str, Any]) -> lis
     return retrieved[: len(retrieved) - dropped]
 
 
-def _referenced_citations(answer: str, retrieved: list[dict]) -> list[dict]:
-    all_citations = citation_payload(retrieved)
-    referenced = {int(m.group(1)) for m in CITATION_MARKER_RE.finditer(answer)}
-    return [c for c in all_citations if c["index"] in referenced] if referenced else all_citations
+def _answer_citations(answer: str, prompted: list[dict]) -> tuple[list[dict], str]:
+    """The excerpts to list under an answer, and what its markers amount to.
+
+    Without a usable marker every prompted excerpt is listed, so the reader can
+    still check the answer. The state is what stops that list from being
+    presented as citations: whoever reads `citations` has to read it too.
+    """
+    state = citation_state(answer, len(prompted))
+    payload = citation_payload(prompted)
+    if state == CITE_VALID:
+        cited = cited_indexes(answer)
+        payload = [c for c in payload if c["index"] in cited]
+    return payload, state
 
 
 def _save_assistant_message(
@@ -4493,9 +4504,10 @@ async def ask_stream(
                     if abstained:
                         answer = i18n.t("chat.abstain")
                     metadata["answer_chars"] = len(answer)
-                    citations = [] if abstained else _referenced_citations(
-                        answer, _prompted_chunks(retrieved, result_state)
-                    )
+                    if not abstained:
+                        citations, metadata["cite_state"] = _answer_citations(
+                            answer, _prompted_chunks(retrieved, result_state)
+                        )
                     metadata["outcome"] = "abstained" if abstained else "answered"
 
             assistant_message_id = await asyncio.to_thread(

@@ -163,6 +163,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "diag.sheet_qa_auto": "問答欄位為自動判斷",
         "diag.sheet_meta": "{rows} 列 · {columns} 欄 · {chunks} 分塊",
         "error.action_minutes": "整理會議記錄",
+        "chat.uncited_notice": "回答沒有標示引用，以下是檢索到的段落，請自行核對",
         "chat.dropped_chunks_badge": "少用 {count} 段",
         "chat.dropped_chunks_detail": (
             "為了不超過對話模型的輸入上限，有 {count} 段檢索到的內容沒有送進這次回答"

@@ -2116,6 +2116,11 @@ td.empty {
   text-transform: uppercase;
 }
 
+/* Takes the title's place, so the grid gap already spaces it. */
+.uncited-notice {
+  margin: 0;
+}
+
 details {
   border: 1px solid var(--line);
   border-radius: var(--r-md);

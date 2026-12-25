@@ -664,10 +664,31 @@ def record_output_scan_events(
     return findings
 
 
-#: The `[N]` citation marker. `main._referenced_citations` reads the same
-#: pattern, so "cited" means one thing on both sides.
+#: The `[N]` citation marker. Read it through `cited_indexes`, so "cited" means
+#: one thing for the source list, the behaviour check and the safety scan.
 CITATION_MARKER_RE = re.compile(r"\[(\d+)\]")
 CITATION_OUT_OF_RANGE_RULE = "output.citation_out_of_range"
+
+#: What an answer's markers amount to, stored as `cite_state` in
+#: `messages.metadata_json`. Codes only.
+CITE_VALID = "valid"
+CITE_NONE = "none"
+CITE_OUT_OF_RANGE = "out_of_range"
+#: States where the listed excerpts are what was retrieved, not what was cited.
+CITE_UNUSABLE_STATES = (CITE_NONE, CITE_OUT_OF_RANGE)
+
+
+def cited_indexes(text: str) -> set[int]:
+    """Every excerpt number `text` cites, whether or not the prompt had it."""
+    return {int(match.group(1)) for match in CITATION_MARKER_RE.finditer(text or "")}
+
+
+def citation_state(text: str, excerpt_count: int) -> str:
+    """Whether `text` cites at least one of the prompt's excerpts 1..`excerpt_count`."""
+    cited = cited_indexes(text)
+    if any(1 <= index <= excerpt_count for index in cited):
+        return CITE_VALID
+    return CITE_OUT_OF_RANGE if cited else CITE_NONE
 
 
 def citation_out_of_range_finding(output: str, excerpt_count: int) -> dict[str, Any] | None:
@@ -679,7 +700,7 @@ def citation_out_of_range_finding(output: str, excerpt_count: int) -> dict[str, 
     quotes a document's own reference list (`[12] Smith 2020`) matches too,
     which is why this is telemetry and changes nothing the user sees.
     """
-    cited = {int(match.group(1)) for match in CITATION_MARKER_RE.finditer(output or "")}
+    cited = cited_indexes(output)
     out_of_range = {index for index in cited if index < 1 or index > excerpt_count}
     if not out_of_range:
         return None
