@@ -2089,6 +2089,7 @@ async def generate_answer_result(
 
     ``result_state`` mirrors the streaming path's out-dict: O6 records
     ``dropped_chunks`` there so the caller can surface a thinner answer.
+    `chat_completion` adds the call's token counts there under ``usage``.
     """
     if not settings.get("chat_model"):
         raise RuntimeError("LLM settings are not configured. Ask an admin to set base URL, API key, and chat model.")
@@ -2122,6 +2123,7 @@ async def generate_answer_result(
         answer_system_prompt(spreadsheet_guard=spreadsheet_guard, excerpt_format=excerpt_format),
         call_type=call_type,
         usage_context=usage_context,
+        result_state=result_state,
     )
     result = parse_answer_result(content)
     if not result.abstained:
@@ -2617,6 +2619,17 @@ def fit_answer_chunks(
     return kept, len(chunks) - len(kept)
 
 
+def query_rewrite_user_prompt(question: str, history: list[dict[str, str]], hint_context: str = "") -> str:
+    """The rewrite call's user message. Shared with `conformance`, which must send what live questions send."""
+    context = "\n".join(f"{item['role']}: {item['content']}" for item in history)
+    return (
+        f"Conversation context:\n{context or '(none)'}\n\n"
+        f"User question:\n{question}\n\n"
+        f"{hint_context + chr(10) + chr(10) if hint_context else ''}"
+        "Return retrieval queries as JSON."
+    )
+
+
 async def rewrite_search_queries(
     question: str,
     history: list[dict[str, str]],
@@ -2646,13 +2659,7 @@ async def rewrite_search_queries(
             "chat_input_trimmed call_type=query_rewrite dropped_history=%s dropped_question_chars=%s",
             dropped["history_messages"], dropped["question_chars"],
         )
-    context = "\n".join(f"{item['role']}: {item['content']}" for item in history)
-    user_prompt = (
-        f"Conversation context:\n{context or '(none)'}\n\n"
-        f"User question:\n{question}\n\n"
-        f"{hint_context + chr(10) + chr(10) if hint_context else ''}"
-        "Return retrieval queries as JSON."
-    )
+    user_prompt = query_rewrite_user_prompt(question, history, hint_context)
     try:
         content = await chat_completion(
             settings,
@@ -2671,6 +2678,19 @@ async def rewrite_search_queries(
     ]
     logger.info("query_rewrite_completed input_chars=%s output_queries=%s", len(question), len(rewritten))
     return rewritten
+
+
+def rerank_user_prompt(question: str, candidates: list[dict[str, Any]]) -> str:
+    """The rerank call's user message. Shared with `conformance`, like `query_rewrite_user_prompt`."""
+    # Pass full chunk text — chunks are bounded by chunk_text() (~400 chars
+    # CJK / ~800 Latin) and earlier truncation at 900 chars sometimes lopped
+    # off answer evidence in the tail of a chunk. The extra prompt budget is
+    # cheap relative to the rerank call itself.
+    excerpts = "\n\n".join(
+        f'Candidate {index}\nFile: {chunk["filename"]}\nLocation: {chunk["location"]}\nText: {chunk["text"]}'
+        for index, chunk in enumerate(candidates, start=1)
+    )
+    return f"Question:\n{question}\n\nCandidates:\n{excerpts}"
 
 
 async def rerank_chunks(
@@ -2696,15 +2716,7 @@ async def rerank_chunks(
         logger.info("rerank_skipped reason=no_chat_settings candidates=%s returned=%s", len(candidates), len(fallback))
         return fallback
 
-    # Pass full chunk text — chunks are bounded by chunk_text() (~400 chars
-    # CJK / ~800 Latin) and earlier truncation at 900 chars sometimes lopped
-    # off answer evidence in the tail of a chunk. The extra prompt budget is
-    # cheap relative to the rerank call itself.
-    excerpts = "\n\n".join(
-        f'Candidate {index}\nFile: {chunk["filename"]}\nLocation: {chunk["location"]}\nText: {chunk["text"]}'
-        for index, chunk in enumerate(candidates[:RERANK_INPUT_SIZE], start=1)
-    )
-    user_prompt = f"Question:\n{question}\n\nCandidates:\n{excerpts}"
+    user_prompt = rerank_user_prompt(question, candidates[:RERANK_INPUT_SIZE])
     try:
         content = await chat_completion(
             settings,
@@ -3570,8 +3582,13 @@ async def chat_completion(
     intent: ChatIntent | str | None = None,
     call_type: str = "chat_completion",
     usage_context: dict[str, Any] | None = None,
+    result_state: dict[str, Any] | None = None,
 ) -> str:
-    """Call the configured chat completion endpoint and return message text."""
+    """Call the configured chat completion endpoint and return message text.
+
+    ``result_state`` is an out-dict: a successful call leaves its normalized
+    token counts under ``usage``.
+    """
     request = build_chat_request(
         settings,
         user_prompt,
@@ -3622,6 +3639,14 @@ async def chat_completion(
         )
         raise
     elapsed_ms = (time.perf_counter() - started) * 1000
+    if result_state is not None:
+        result_state["usage"] = normalize_usage(
+            data.get("usage"),
+            input_chars=input_chars,
+            output_chars=len(content),
+            input_cjk_chars=input_cjk_chars,
+            output_cjk_chars=count_cjk_chars(content),
+        )
     _record_usage_event(
         settings=settings,
         call_type=call_type,
@@ -4419,6 +4444,10 @@ STRUCTURED_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "followups": {"type": "array", "items": {"type": "string"}},
     "starter_questions": {"type": "array", "items": {"type": "string"}},
 }
+# The behaviour check (`app/conformance.py`) must be constrained exactly when the
+# live call is; its own call types only keep its usage and caps separate.
+STRUCTURED_OUTPUT_SCHEMAS["conformance_rewrite"] = STRUCTURED_OUTPUT_SCHEMAS["query_rewrite"]
+STRUCTURED_OUTPUT_SCHEMAS["conformance_rerank"] = STRUCTURED_OUTPUT_SCHEMAS["rerank"]
 
 
 def structured_output_shape(settings: dict[str, Any]) -> str:

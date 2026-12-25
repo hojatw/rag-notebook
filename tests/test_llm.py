@@ -342,6 +342,7 @@ def test_eval_generation_and_judge_use_distinct_call_types(monkeypatch):
         intent=None,
         call_type="chat_completion",
         usage_context=None,
+        result_state=None,
     ):
         seen.append(call_type)
         # Return valid judge JSON so parse_answer_judge succeeds for the judge path.

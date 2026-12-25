@@ -186,6 +186,11 @@ settings_chat_probe = 128
 settings_stream_probe = 128
 settings_image_probe = 128
 settings_structured_probe = 128  # replies with a tiny JSON array
+# 「檢查模型行為」用的上限。改了 query_rewrite／rerank／answer_stream 時請一起改成相同的值，
+# 否則檢查結果不能代表正式問答。
+conformance_rewrite = 512
+conformance_rerank = 768
+conformance_answer = 2048
 query_rewrite = 512
 followups = 512
 source_summary = 512
