@@ -909,6 +909,15 @@ Found by the same sweep, against `Pillow 12.3.0`. The set covers decoder memory-
 - **Action:** patched to `13.0.0` because the pin exists to keep the audit clean, and the major bump costs nothing here. `pip check` is clean against `python-pptx 1.0.2`, and the full suite passes.
 - **Revisit when:** `A8`/`A9` add OCR or vision. From then on Pillow decodes user-supplied bytes, and every one of these advisory classes becomes reachable. Keep `Pillow >= 13.0.0` as a floor.
 
+### `Pillow <= 13.0.0` ImageMath divide / modulo (medium) — not reachable, no patched release yet (2026-12-26)
+
+[GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) / CVE-2026-137940, reported by Dependabot as alerts #175 (`requirements.txt`) and #176 (`requirements-dev.txt`). `ImageMath`'s integer divide and modulo guard against a zero divisor but not against `INT32_MIN / -1`, which raises a hardware exception (SIGFPE) and kills the process. It needs code that runs one of those two operators on pixels from an untrusted mode-`I` image (for example a crafted TIFF).
+
+- **Reachability:** none today. Nothing in `app/` or `tests/` imports `PIL`, and a text search for `ImageMath` across the installed Python packages found it only inside Pillow itself (checked against the current pins, including `python-pptx`, `pdfplumber`, `pdfminer.six`, `pypdf` and `openpyxl`).
+- **Patch status:** the upstream fix ([python-pillow/Pillow#10641](https://github.com/python-pillow/Pillow/pull/10641)) was merged on 2026-11-27, but no release contains it: `13.0.0` is still the latest, and the advisory lists no patched version. There is nothing to upgrade to, and pinning an unreleased source build is not worth it for an unreachable path.
+- **Action:** none in code. The alerts stay open so the patched release is picked up; bump the pin when it ships.
+- **Revisit when:** a Pillow release after `13.0.0` is published, or `A8`/`A9` add OCR or vision (or anything else starts calling `ImageMath`).
+
 ### ChromaDB `1.5.9` advisory cluster — current application paths not affected; patched release pending
 
 The 2026-08-29 review covered seven Dependabot alerts for four unique
